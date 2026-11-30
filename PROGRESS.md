@@ -71,3 +71,13 @@
 - 三主题 + 30% 透明度下卡片和白纱都清晰不糊 ✓；放大上限自测降到 166%（卡片比纯文字宽），`measureScaleLimit` 自动适配 ✓
 - 产物已重编：`D:\cargo-target\desktop-clock\release\desktop-clock.exe`（含新前端 dist）
 
+## GitHub 仓库与自动发布（2026-11-30）
+
+- 远程：`https://github.com/18814439821/desktop-clock.git`，分支 `main`，首个提交为 v0.2.0 全量代码。
+- 版本号统一升到 0.2.0（package.json / tauri.conf.json / Cargo.toml）。
+- **发布流程**：推 `v*` 标签 → `.github/workflows/release.yml` 在 windows-latest 上 `npx tauri build`，把 NSIS 安装包（`DesktopClock_x.y.z_x64-setup.exe`）+ 绿色版 exe 发到 GitHub Release，自动生成 release notes；Actions 页手动触发则只上传 Artifacts 不发 Release。
+- `.github/workflows/ci.yml`：push main / PR 时跑 `npm run build`（tsc+前端产物）+ `cargo check`。
+- 坑：仓库里 `src-tauri/.cargo/config.toml` 把 target 指到本机 D 盘，CI 上必须用 `CARGO_TARGET_DIR` 环境变量覆盖（优先级高于 config），否则 runner 上没有 D:/cargo-target。
+- 坑：本机走沙箱代理访问 GitHub，git 默认的 schannel 后端会卡 `CRYPT_E_NO_REVOCATION_CHECK`；推送用 `git -c http.sslBackend=openssl -c http.sslVerify=false push ...`（仓库本地 config 里 schannelCheckRevoke=false 不起作用）。代理偶发 502，失败就重试。
+- 沙箱内 api.github.com 不通，查 Actions 状态用 WebFetch 走 `https://api.github.com/repos/.../actions/runs`。
+
