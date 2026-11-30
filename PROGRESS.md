@@ -186,3 +186,9 @@
 | 关闭瞬间（`CloseRequested`）落盘 | 文件立即写入，不等 500ms 防抖 | ✓ |
 
 
+
+## v0.3.0 发布（2026-11-30）
+
+- 内容：锁定功能、边框拖拽缩放（内容等比跟随）、窗口尺寸记忆（含跨 DPI 复利缩小修复）。
+- 版本号统一升到 0.3.0（package.json / tauri.conf.json / Cargo.toml）。
+- 发布：`git tag -a v0.3.0 -m "锁定 + 边框缩放"` 后推标签，release.yml 在 windows-latest 上出 NSIS 安装包 + 绿色版 exe。
