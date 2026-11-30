@@ -17,7 +17,7 @@
 | 2 | 翻页动画 | ✅ 完成（2026-11-27） |
 | 3 | 锁定功能（小图标切换，锁定后界面不可操作/不可拖动/不可缩放） | ✅ 完成（2026-11-30） |
 | 4 | 边框拖拽调整整体大小，内部时间等等比跟随 | ✅ 完成（2026-11-30） |
-| 5 | 天气显示（细节待定：数据源/定位/刷新频率/离线降级） | ⬜ 待做（下一个） |
+| 5 | 天气显示（Open-Meteo；版面/内容/刷新已定稿，见文末「任务 5 设计定稿」） | 🟡 设计定稿，待实现 |
 | 6 | 农历与节气显示 | ⬜ 待做 |
 | 7 | 多时区多窗口 | ⬜ 待做 |
 
@@ -200,3 +200,151 @@
   https://github.com/18814439821/desktop-clock/releases/tag/v0.3.0
   - `DesktopClock_0.3.0_x64-setup.exe`（NSIS 安装包，1.21 MB）
   - `DesktopClock-v0.3.0-x64.exe`（绿色版，3.49 MB）
+
+## 任务 5 天气显示 · 设计定稿（2026-11-30，待实现）
+
+> 状态：**只定方案，还没写代码**。用户确认「先把实现细节和决定落库」。
+
+### 一、已确认的决策
+
+| 项 | 决定 | 理由 |
+|---|---|---|
+| 版面 | **C：时间下方独立一行**，位置在 `.time` 与 `.meta` 之间 | 用户选的。日期仍是最下面一行；天气单独一行以后好加湿度/风力 |
+| 内容 | 图标 + 天气文字 + 温度 + **今日最低~最高** + **体感温度** | 用户要求加上高低温与体感 |
+| 城市 | **手动输入 + 首次 IP 预填** | 零配置起步，又能随时改；出差/换网不会跟着跑偏 |
+| 刷新 | **10 分钟**；失败退避 1 / 5 / 15 分钟封顶；启动、页面可见、网络恢复时立即刷 | 常驻时钟，流量和电量都要省 |
+| 降级 | 缓存上次成功结果，断网继续显示（淡化 + tooltip 标注时间）；无任何数据则整行不显示 | 宁可显示旧值，也不要在卡片里留一个「--」的空洞 |
+
+### 二、数据源（2026-11-30 在本机实测可用）
+
+- **Open-Meteo forecast**：免注册、免 key、非商业免费无次数限制。实测北京返回
+  `temperature_2m: 11.3`、`weather_code: 0`、`utc_offset_seconds: 28800`。
+- **Open-Meteo geocoding**：`name=Beijing&language=zh` 能返回 `name:"北京" / admin1:"北京市" / country:"中国"`。
+- **ipapi.co**：仅首次预填城市时用一次，失败静默跳过（不阻塞启动、不弹错）。
+
+不选和风天气的原因是**要用户自己申请 key**，对「装完就能用」不友好；wttr.in 免 key 但属个人服务，稳定性没保证。
+
+**不引 Rust 网络栈**（reqwest 会往 3.49 MB 的包里再塞几百 KB）：前端 `fetch` 足够，
+代价只是要在 CSP 里放行 `connect-src`。
+
+### 三、接口契约
+
+```
+# 实时 + 当日高低温（一次请求拿全）
+GET https://api.open-meteo.com/v1/forecast
+  ?latitude={lat}&longitude={lon}
+  &current=temperature_2m,apparent_temperature,weather_code,is_day
+  &daily=temperature_2m_max,temperature_2m_min
+  &timezone=auto&forecast_days=1
+
+# 城市搜索（中文）
+GET https://geocoding-api.open-meteo.com/v1/search
+  ?name={encodeURIComponent(q)}&count=6&language=zh&format=json
+
+# IP 预填（仅无城市且天气开启时，一次）
+GET https://ipapi.co/json/     → { city, region, latitude, longitude }
+```
+
+- IP 拿到的城市名可能是英文，**再用 geocoding 反查一次**换中文名 + admin1；查不到就直接用 ipapi 的经纬度与原名。
+- 全部请求走 `AbortController`，8 秒超时；非 2xx 或字段缺失都按失败处理。
+
+### 四、数据模型（拟）
+
+```ts
+// settings.ts
+export interface City { name: string; admin1?: string; lat: number; lon: number }
+interface Settings {
+  weather: boolean;          // 默认 true
+  city: City | null;         // 默认 null，首次由 IP 预填
+}
+// normalize 校验：lat ∈ [-90,90]、lon ∈ [-180,180]、name 非空，否则丢弃 city
+
+// weather.ts
+interface WeatherNow {
+  code: number; isDay: boolean;
+  temp: number; feels: number;   // 取整
+  tmax: number; tmin: number;    // 当日
+  at: number;                    // 拉取时间戳
+}
+interface WeatherState {
+  status: "off" | "loading" | "ok" | "error";
+  now?: WeatherNow; place?: string; error?: string;
+}
+```
+缓存：`localStorage["clock:weather:v1"] = { place, lat, lon, now }`。
+
+### 五、WMO code → 文案与图标
+
+| code | 文案 | 图标 |
+|---|---|---|
+| 0 | 晴 | `sun` / `moon`（按 `is_day`） |
+| 1 | 少云 | `partly` / `moon` |
+| 2 | 多云 | `partly` |
+| 3 | 阴 | `cloud` |
+| 45 / 48 | 雾 | `fog` |
+| 51–57 | 毛毛雨 | `rain` |
+| 61 / 63 / 65 | 小 / 中 / 大雨 | `rain` |
+| 66 / 67 | 冻雨 | `rain` |
+| 71 / 73 / 75 / 77 | 小 / 中 / 大 / 米雪 | `snow` |
+| 80–82 | 阵雨 | `rain` |
+| 85 / 86 | 阵雪 | `snow` |
+| 95–99 | 雷阵雨 | `thunder` |
+
+图标 8 组（sun / moon / partly / cloud / fog / rain / snow / thunder），16×16 `viewBox`、
+`stroke="currentColor"` 保持主题化；**只有 sun / partly 用 `--accent`**，其余走 `--fg-dim`。
+
+### 六、卡片 UI 规格
+
+```html
+<div class="time">…</div>
+<div class="wx" id="wx">            <!-- 无数据时 display:none，不占高度 -->
+  <span class="wx-ico"></span>
+  <span class="wx-txt">晴 11° 3°~14° 体感 9°</span>
+</div>
+<div class="meta">周一 · 11月30日</div>
+```
+
+- 文案格式：`{天气} {温度}° {最低}°~{最高}°`，`体感` **仅在 |feels − temp| ≥ 2** 时才追加（否则是噪音）。
+- 字号 12px × `--scale`（与 `.meta` 同级），温度部分用 `--fg` 提亮，其余 `--fg-dim`。
+- **stale**：`at` 超过 30 分钟时整行 `opacity: .55`，`title` 写「N 分钟前更新」。
+- **不占位原则**：`weather` 关闭 / 没有城市 / 首次加载中都不显示，避免卡片里出现空行。
+- `measureScaleLimit()` 必须把 `.wx` 的宽高计入（宽取三者最大，高按「时间 + wx + meta + 两个 gap」累加），
+  否则放大到上限时会溢出卡片 —— 这是现有缩放上限算法唯一的扩展点。
+
+### 七、设置面板规格
+
+- 现有 6 行已把 210 高占得差不多，**只加一行**：
+  `[天气]` 开关 chip + 城市按钮（显示「北京市」，点击进搜索浮层；未设置时显示「未设置」）。
+- 城市搜索浮层（覆盖在面板内容上的 `.sheet`）：返回按钮 + 输入框 + 结果列表（最多 6 条，显示「北京市 · 中国」）。
+  输入防抖 300ms；空输入清空列表；查询失败提示「搜索失败，检查网络」。
+- 面板提示区（现有 `data-out="pending"` 那行）复用：有穿透待生效提示时优先显示它，否则显示天气错误（如「天气获取失败，显示 2 小时前」）。
+- 面板不新增窗口、不改变面板宽度（258 不变）。
+
+### 八、改动清单（预估）
+
+| 文件 | 改动 |
+|---|---|
+| `src/weather.ts` | 新增：接口封装、WMO 映射、图标 SVG、缓存、定时与退避 |
+| `src/settings.ts` | 新增 `weather` / `city` 与 `City` 类型、normalize 校验 |
+| `src/main.ts` | 启动时初始化天气、渲染 `.wx`、计入 `measureScaleLimit`、城市变更时切换 |
+| `index.html` | `.time` 与 `.meta` 之间插入 `.wx` |
+| `src/style.css` | `.wx` 三主题样式、`.sheet` 浮层样式 |
+| `src/panel.ts` | 天气行、城市搜索浮层、状态提示 |
+| `src-tauri/tauri.conf.json` | CSP 补 `connect-src 'self' https://api.open-meteo.com https://geocoding-api.open-meteo.com https://ipapi.co` |
+
+### 九、验证计划
+
+1. CDP 求值（不截图）：向 `localStorage["clock:weather:v1"]` 注入假数据后刷新页面，断言 `.wx` 文案、图标 `data-ico`、`display`、`opacity`；
+   关掉天气断言 `.wx` 不占高度、`measureScaleLimit` 上限回升。
+2. 真实接口：本地跑 `npm run dev` 后请求一次，断言返回的 `temp/feels/tmax/tmin` 与 Open-Meteo 一致（误差 ≤1）。
+3. 断网模拟：DevTools 里 block 域名，确认退避间隔与 stale 淡化。
+4. release 包 + 真窗口：确认 CSP 放行后真机（WebView2）能取到数据 —— 浏览器能通不代表 WebView2 能通。
+5. 人工确认：卡片放大到上限时 `.wx` 不溢出、三主题下可读、锁定态下不干扰。
+
+### 十、风险与坑（预判）
+
+1. **CSP 是最大坑**：当前是 `default-src 'self'`，没有 `connect-src` 时 `fetch` 会被直接拦掉，浏览器预览却正常（vite 不套 CSP）—— 只在真机暴露。
+2. 城市切换要**丢弃在途响应**（带一个自增 token），否则慢请求回来会覆盖新城市的数据。
+3. 面板新增一行后，`fit=1` 时高度可能刚好卡住，需要实测；必要时把 `.hints` 的第三行（滚轮提示）并成一行。
+4. IP 预填只做一次且失败静默，否则每次启动都多一次外网请求。
+5. 12 小时制 / 关闭秒数会改变宽度，验证缩放上限时要覆盖组合。
