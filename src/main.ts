@@ -15,6 +15,7 @@ import "./style.css";
 
 const widget = document.getElementById("widget") as HTMLElement;
 const gear = document.getElementById("gear") as HTMLButtonElement;
+const lockBtn = document.getElementById("lock") as HTMLButtonElement;
 const panelRoot = document.getElementById("panel") as HTMLElement;
 const clockEl = document.querySelector("main.clock") as HTMLElement;
 const timeEl = document.querySelector(".time") as HTMLElement;
@@ -25,15 +26,13 @@ const metaEl = document.getElementById("meta") as HTMLElement;
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
-// 与 style.css 里的 --clock-w / --panel-w / --gap 保持一致
-const CLOCK_WIDTH = 340;
-const PANEL_WIDTH = 258;
+// 基准尺寸：340×210 时界面就是设计稿的样子。窗口被拉大/拉小之后，
+// 所有界面尺寸乘 --fit 等比缩放，字号再乘用户自己的缩放偏好
+const BASE_W = 340;
+const BASE_H = 210;
+const PANEL_W = 258;
 const GAP = 8;
-const WINDOW_HEIGHT = 210;
-
-// 与 main.clock 的 padding 保持一致：内容最多撑到这里为止
-const CARD_PAD_X = 16;
-const CARD_PAD_Y = 12;
+const FIT_RANGE = [0.7, 2] as const;
 
 // 浏览器里预览时铺背景、并把卡片按真实窗口尺寸居中；桌面端窗口本身是透明的
 if (!isTauri) {
@@ -60,25 +59,71 @@ const render = (now: Date): void => {
   scheduleFit();
 };
 
+// ---------- 窗口尺寸 → 界面缩放 ----------
+
+/** 当前窗口的 CSS 像素尺寸（物理像素 ÷ DPI 缩放） */
+const currentWindowSize = async (): Promise<{ w: number; h: number }> => {
+  if (!isTauri) return { w: window.innerWidth, h: window.innerHeight };
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const win = getCurrentWindow();
+  const [size, factor] = await Promise.all([win.innerSize(), win.scaleFactor()]);
+  return { w: size.width / factor, h: size.height / factor };
+};
+
+/**
+ * fit = 界面相对设计稿的倍数。
+ *
+ * 取「宽/340」和「高/210」里**较大**的那个：拉右边就按宽度放大、拉下边就按
+ * 高度放大、两条边一起拉就一起长。用 min() 的话，窗口比设计稿更宽时拖右边
+ * 边框什么都不会变（被高度卡住），手感像坏了。
+ * 放大过头导致内容放不下时，再由 measureScaleLimit 把字号收回来。
+ *
+ * 面板展开时面板宽度本身也按 fit 缩放，所以方程是「隐式」的 ——
+ * 迭代几轮就收敛（面板只占 266，宽度项斜率 0.78）。
+ */
+const computeFit = (winW: number, winH: number): number => {
+  let value = Math.max(winW / BASE_W, winH / BASE_H);
+  if (isPanelOpen()) {
+    for (let i = 0; i < 3; i += 1) {
+      value = Math.max((winW - (PANEL_W + GAP) * value) / BASE_W, winH / BASE_H);
+    }
+  }
+  return clamp(value, FIT_RANGE[0], FIT_RANGE[1]);
+};
+
+let fit = 1;
+
+/** 把 fit 写到根节点上，字号也跟着重算 */
+const applyFit = (next: number): void => {
+  fit = next;
+  document.documentElement.style.setProperty("--fit", String(fit));
+  applyScale();
+};
+
 /**
  * 能放大到多大，由「当前内容实际占多宽」反推，而不是写死一个百分比：
  * 12 小时制多了 AM/PM、关掉秒后宽度变窄，上限都不一样。
+ * 返回值是「用户单位」的上限（不含 fit），滑块拿它当最大值。
  */
 const measureScaleLimit = (): number => {
-  const availableW = clockEl.clientWidth - CARD_PAD_X * 2;
-  const availableH = clockEl.clientHeight - CARD_PAD_Y * 2;
+  const style = getComputedStyle(clockEl);
+  const padX = parseFloat(style.paddingLeft) || 16;
+  const padY = parseFloat(style.paddingTop) || 12;
+  const availableW = clockEl.clientWidth - padX * 2;
+  const availableH = clockEl.clientHeight - padY * 2;
   const timeRect = timeEl.getBoundingClientRect();
   const metaRect = metaEl.getBoundingClientRect();
   const contentW = Math.max(timeRect.width, metaRect.width);
-  const contentH = timeRect.height + 6 + metaRect.height;
+  const contentH = timeRect.height + 6 * fit + metaRect.height;
 
   if (availableW <= 0 || availableH <= 0 || contentW <= 0 || contentH <= 0) {
     return SCALE_RANGE[1];
   }
 
-  const byWidth = availableW / contentW;
-  const byHeight = availableH / contentH;
-  const limit = settings.scale * Math.min(byWidth, byHeight);
+  // 内容是在「当前实际字号」下量的，所以先算出还能再放大多少倍，再按 fit 折算
+  const effective = parseFloat(document.documentElement.style.getPropertyValue("--scale")) || 1;
+  const ratio = Math.min(availableW / contentW, availableH / contentH);
+  const limit = (effective * ratio) / fit;
   return clamp(Math.floor(limit * 100) / 100, SCALE_RANGE[0], SCALE_RANGE[1]);
 };
 
@@ -91,18 +136,37 @@ const scheduleFit = (): void => {
   fitFrame = requestAnimationFrame(() => {
     fitFrame = 0;
     const limit = measureScaleLimit();
-    if (settings.scale > limit + 0.005) {
-      // 内容变宽（比如切到 12 小时制）导致当前字号放不下，主动收回
-      scaleLimit = limit;
-      settings = normalize({ ...settings, scale: limit });
-      apply();
-      persist();
-      return;
-    }
     if (Math.abs(limit - scaleLimit) > 0.005) {
       scaleLimit = limit;
+      applyScale();
       syncPanel();
     }
+  });
+};
+
+/** 字号 = 用户缩放 × fit；用户设得比当前窗口装得下的更多时，只按渲染上限收，不改设置 */
+const applyScale = (): void => {
+  const userScale = clamp(settings.scale, SCALE_RANGE[0], scaleLimit);
+  document.documentElement.style.setProperty("--scale", String(userScale * fit));
+};
+
+/** 窗口尺寸变了：重算 fit，再重新量一遍内容能放多大 */
+let syncFitFrame = 0;
+const syncFit = (): void => {
+  if (syncFitFrame) return;
+  syncFitFrame = requestAnimationFrame(() => {
+    syncFitFrame = 0;
+    void currentWindowSize().then(({ w, h }) => {
+      const next = computeFit(w, h);
+      if (Math.abs(next - fit) < 0.002) {
+        scheduleFit();
+        return;
+      }
+      // 旧上限是按旧 fit 量的，先放开再用新 fit 重算，否则会被收错的字号闪一下
+      scaleLimit = SCALE_RANGE[1];
+      applyFit(next);
+      scheduleFit();
+    });
   });
 };
 
@@ -110,10 +174,27 @@ const syncPanel = (): void => {
   panel.sync(settings, scaleLimit, isPanelOpen() && settings.clickThrough);
 };
 
+/**
+ * 拖动窗口靠的是原生 `data-tauri-drag-region`，这个标记由 WRY 直接处理，
+ * JS 拦不住。所以锁定时只能把标记摘掉 —— 摘了之后按在卡片上就什么都不发生。
+ */
+const dragRegions = [clockEl, timeEl, metaEl];
+const syncDragRegions = (locked: boolean): void => {
+  for (const element of dragRegions) {
+    if (locked) element.removeAttribute("data-tauri-drag-region");
+    else element.setAttribute("data-tauri-drag-region", "");
+  }
+};
+
 const apply = (): void => {
   document.body.dataset.theme = settings.theme;
+  document.body.classList.toggle("locked", settings.locked);
   document.documentElement.style.setProperty("--alpha", String(settings.opacity));
-  document.documentElement.style.setProperty("--scale", String(settings.scale));
+  document.documentElement.style.setProperty("--fit", String(fit));
+  applyScale();
+  syncDragRegions(settings.locked);
+  lockBtn.title = settings.locked ? "已锁定 · 点击解锁" : "锁定（不可拖动 / 不可操作）";
+  lockBtn.setAttribute("aria-label", settings.locked ? "解锁" : "锁定");
   syncPanel();
   syncNativeState();
 };
@@ -139,6 +220,22 @@ const setClickThroughNative = (enabled: boolean): void => {
 
 let appliedAutoStart: boolean | null = null;
 
+/**
+ * 锁定时把系统级缩放也关掉：光藏手柄不够保险 —— 透明窗口的四边在
+ * 系统看来仍然是缩放边框，鼠标贴到边缘还是能拉。锁上 WS_THICKFRAME
+ * 才是真的「拉不动」。
+ */
+let appliedResizable: boolean | null = null;
+const syncResizable = (): void => {
+  if (!isTauri) return;
+  const wanted = !settings.locked;
+  if (appliedResizable === wanted) return;
+  appliedResizable = wanted;
+  void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
+    void getCurrentWindow().setResizable(wanted);
+  });
+};
+
 /** 开机自启写的是系统登录项，只在开关真正变化时调用一次 */
 const syncAutoStart = (): void => {
   if (!isTauri || settings.autoStart === appliedAutoStart) return;
@@ -151,6 +248,7 @@ const syncAutoStart = (): void => {
 
 const syncNativeState = (): void => {
   syncAutoStart();
+  syncResizable();
   if (!isTauri) return;
   if (settings.pin === lastPin) return;
   lastPin = settings.pin;
@@ -170,9 +268,15 @@ const update = (patch: Partial<Settings>): void => {
   }
 
   settings = normalize(next);
+  // 锁定和穿透互斥：窗口一旦穿透，那枚唯一能解锁的小锁就点不到了
+  if (settings.locked && settings.clickThrough) {
+    settings = normalize({ ...settings, clickThrough: false });
+  }
   apply();
   persist();
   render(new Date());
+  // 锁定之后面板既点不动也不该留着（它是可交互区域）
+  if (settings.locked && isPanelOpen()) void setPanelOpen(false);
 };
 
 const isPanelOpen = (): boolean => document.body.classList.contains("panel-open");
@@ -180,13 +284,31 @@ const isPanelOpen = (): boolean => document.body.classList.contains("panel-open"
 /** 展开时为了放下面板而向左平移的物理像素，收起时要按这个值挪回去 */
 let mirrorShift = 0;
 
+// 面板展开/收起时窗口最大允许尺寸不同：展开时要能容下 (卡片 + 面板) × 2 倍，
+// 不展开时只允许卡片本身的上限 —— 否则能拉出一张比内容大一圈的空卡
+const FIT_MAX = FIT_RANGE[1];
+const MAX_CLOSED = { w: BASE_W * FIT_MAX, h: BASE_H * FIT_MAX };
+const MAX_OPEN = { w: (BASE_W + PANEL_W + GAP) * FIT_MAX, h: BASE_H * FIT_MAX };
+
 /**
  * 设置面板并排在时钟旁边：窗口整体加宽，时钟位置和尺寸都不变，
  * 这样调任何参数都能实时看到效果，不用反复开关面板。
  * 靠近屏幕右边缘时把面板翻到左侧展开，避免窗口出屏。
  */
+/** 面板展开时窗口宽度里有一段是面板本身，落盘要扣掉这段 */
+const setPanelReserve = async (px: number): Promise<void> => {
+  if (!isTauri) return;
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("set_panel_reserve", { px });
+};
+
 const setPanelOpen = async (open: boolean): Promise<void> => {
   if (isPanelOpen() === open) return;
+  // 锁定态下面板虽然是可见的，但整块不接收指针，开着只会误导
+  if (open && settings.locked) return;
+
+  // 先量一次当前窗口：窗口可以被用户拉大拉小，尺寸不能再写死
+  const size = await currentWindowSize();
   document.body.classList.toggle("panel-open", open);
 
   // 打开设置时先临时解除穿透，否则面板根本点不动；
@@ -194,7 +316,10 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
   setClickThroughNative(open ? false : settings.clickThrough);
   panel.sync(settings, scaleLimit, open && settings.clickThrough);
 
-  if (!isTauri) return;
+  if (!isTauri) {
+    syncFit();
+    return;
+  }
 
   try {
     const [{ getCurrentWindow, currentMonitor }, { LogicalSize, PhysicalPosition }] =
@@ -203,12 +328,17 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
         import("@tauri-apps/api/dpi"),
       ]);
     const win = getCurrentWindow();
-    const wide = CLOCK_WIDTH + GAP + PANEL_WIDTH;
-    const sideOffset = PANEL_WIDTH + GAP;
+    // 面板和间距都是按 fit 缩放的，加宽量同样是 (258 + 8) * fit
+    const sideOffset = (PANEL_W + GAP) * fit;
+    const wide = size.w + sideOffset;
 
     if (!open) {
+      // 先清掉预留宽度，再缩窗口：缩的那一下触发的 Resized 就会把正确尺寸落盘
+      await setPanelReserve(0);
       document.body.classList.remove("panel-left");
-      await win.setSize(new LogicalSize(CLOCK_WIDTH, WINDOW_HEIGHT));
+      await win.setSize(new LogicalSize(Math.max(BASE_W * FIT_RANGE[0], wide - sideOffset * 2), size.h));
+      // 先缩窗口再缩上限，反过来会被系统立刻夹到新上限
+      await win.setMaxSize(new LogicalSize(MAX_CLOSED.w, MAX_CLOSED.h));
       if (mirrorShift > 0) {
         const position = await win.outerPosition();
         await win.setPosition(new PhysicalPosition(position.x + mirrorShift, position.y));
@@ -227,10 +357,14 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
       ? position.x + Math.round(wide * scale) > monitor.position.x + monitor.size.width
       : false;
 
-    await win.setSize(new LogicalSize(wide, WINDOW_HEIGHT));
+    // 先登记「这段宽度是面板的」，再加宽窗口，否则中间的 Resized 会把宽窗口存下来
+    await setPanelReserve(Math.round(sideOffset * scale));
+    // 先放宽上限，再加宽窗口，否则 setSize 会被旧上限夹住
+    await win.setMaxSize(new LogicalSize(MAX_OPEN.w, MAX_OPEN.h));
+    await win.setSize(new LogicalSize(wide, size.h));
 
     if (overflowRight && monitor) {
-      // 面板放左边：时钟在窗口内右移一段，窗口整体左移同样的距离
+      // 面板放左边：整行反向排布，窗口整体左移，时钟位置不动
       document.body.classList.add("panel-left");
       const shift = Math.round(sideOffset * scale);
       mirrorShift = shift;
@@ -240,6 +374,11 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
     }
   } catch (error) {
     console.error("调整窗口尺寸失败", error);
+    // 尺寸没改成，预留宽度就得撤掉，否则落盘的是「卡片 - 面板」
+    void setPanelReserve(0);
+  } finally {
+    // 展开/收起后卡片宽度不变，fit 理论上不变；重新量一遍兜底
+    syncFit();
   }
 };
 
@@ -250,17 +389,85 @@ const panel = createPanel(
   () => void setPanelOpen(false),
 );
 
+// ---------- 边框拉伸 ----------
+
+const RESIZE_EDGES = [
+  "North",
+  "South",
+  "West",
+  "East",
+  "NorthWest",
+  "NorthEast",
+  "SouthWest",
+  "SouthEast",
+] as const;
+
+/**
+ * 窗口是无边框的（decorations: false），没有系统边框可拖，所以自己铺一圈
+ * 透明热区，按下就交给系统做真正的窗口缩放 —— 拖起来的手感和系统窗口一致，
+ * 缩放过程中浏览器会连续收到 Resized，内容靠 syncFit 跟着等比变大。
+ */
+const buildGrips = (): void => {
+  const layer = document.createElement("div");
+  layer.className = "grips";
+  for (const edge of RESIZE_EDGES) {
+    const grip = document.createElement("div");
+    grip.className = "grip";
+    grip.dataset.edge = edge;
+    grip.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      if (!isTauri || settings.locked || settings.clickThrough || isPanelOpen()) return;
+      event.preventDefault();
+      void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
+        void getCurrentWindow().startResizeDragging(edge);
+      });
+    });
+    layer.appendChild(grip);
+  }
+  widget.appendChild(layer);
+};
+
+buildGrips();
+
 apply();
+syncFit();
+// 历史数据里可能同时存了锁定和穿透：穿透会让那枚小锁点不到，先清掉
+if (settings.locked && settings.clickThrough) {
+  settings = normalize({ ...settings, clickThrough: false });
+  saveSettings(settings);
+}
 // 穿透只在面板关闭时生效，但上次退出前保存的状态要在启动时补上
 if (settings.clickThrough) setClickThroughNative(true);
 startTicker(render);
 
+// 窗口尺寸变化（拖边框、DPI 变化、显示器切换）都要重新折算 fit
+if (isTauri) {
+  void Promise.all([
+    import("@tauri-apps/api/window"),
+    import("@tauri-apps/api/dpi"),
+  ]).then(([{ getCurrentWindow }, { LogicalSize }]) => {
+    const win = getCurrentWindow();
+    void win.onResized(() => syncFit());
+    // 配置里给的是「展开后」的上限，启动时窗口是收起的，先收紧
+    void win.setMaxSize(new LogicalSize(MAX_CLOSED.w, MAX_CLOSED.h));
+  });
+} else {
+  window.addEventListener("resize", syncFit);
+}
+
 gear.addEventListener("click", (event) => {
   event.stopPropagation();
+  if (settings.locked) return;
   void setPanelOpen(!isPanelOpen());
 });
 
+lockBtn.addEventListener("click", (event) => {
+  event.stopPropagation();
+  update({ locked: !settings.locked });
+});
+
 document.addEventListener("keydown", (event) => {
+  if (settings.locked) return;
   if (event.key === "Escape" && isPanelOpen()) {
     void setPanelOpen(false);
     return;
@@ -276,6 +483,7 @@ document.addEventListener("keydown", (event) => {
 widget.addEventListener(
   "wheel",
   (event) => {
+    if (settings.locked) return;
     if ((event.target as HTMLElement).closest(".panel")) return;
     event.preventDefault();
     const delta = event.deltaY > 0 ? -0.05 : 0.05;
@@ -291,7 +499,7 @@ widget.addEventListener(
 // 右键弹系统原生菜单：设置 / 置顶 / 穿透 / 隐藏 / 退出
 document.addEventListener("contextmenu", (event) => {
   event.preventDefault();
-  if (!isTauri) return;
+  if (!isTauri || settings.locked) return;
   void import("@tauri-apps/api/core").then(({ invoke }) => {
     void invoke("show_context_menu");
   });
@@ -301,18 +509,27 @@ document.addEventListener("contextmenu", (event) => {
 if (isTauri) {
   void import("@tauri-apps/api/event").then(({ listen }) => {
     void listen("clock:open-settings", () => {
+      // 托盘是锁定态的外部出口：万一小锁点不到（窗口被藏起来、或误开了穿透），
+      // 从这里还能回来。锁只防误操作，不防主人
+      if (settings.locked) update({ locked: false });
       void setPanelOpen(true);
     });
     // 托盘或快捷键改了窗口状态后回传，保证界面和真实层级一致。
     // 字段名走 camelCase，缺字段时保留当前值，避免 undefined 把状态打回默认
     void listen<{ onTop?: boolean; clickThrough?: boolean }>("clock:window-mode", (event) => {
       const onTop = event.payload.onTop ?? (settings.pin === "top");
-      const clickThrough = event.payload.clickThrough ?? settings.clickThrough;
+      // 锁定时不允许穿透：窗口一旦穿透，那枚唯一能解锁的小锁就点不到了
+      const clickThrough = settings.locked ? false : (event.payload.clickThrough ?? settings.clickThrough);
       lastPin = onTop ? "top" : "desktop";
       appliedThrough = clickThrough;
       settings = normalize({ ...settings, pin: lastPin, clickThrough });
       apply();
       persist();
+      if (event.payload.clickThrough === true && !clickThrough) {
+        // 后端已经真的开了穿透，把它关回去（appliedThrough 先清空才会重发命令）
+        appliedThrough = null;
+        setClickThroughNative(false);
+      }
     });
   });
 }
@@ -340,11 +557,18 @@ if (import.meta.env.DEV) {
     settings = normalize({ ...settings, scale: Number(params.get("scale")) });
     touched = true;
   }
+  // 锁定态没有别的入口，预览要核对样式只能靠这个参数
+  if (params.has("locked")) {
+    settings = normalize({ ...settings, locked: true });
+    touched = true;
+  }
   if (touched) {
     apply();
     render(new Date());
   }
   if (params.has("panel")) {
     document.body.classList.add("panel-open");
+    // 面板占位也要参与 fit 折算，否则预览里的比例不对
+    syncFit();
   }
 }

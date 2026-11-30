@@ -155,9 +155,12 @@ export function createPanel(
     scaleInput.dataset.limit = String(limitPercent);
 
     opacityInput.value = String(Math.round(settings.opacity * 100));
-    scaleInput.value = String(Math.round(settings.scale * 100));
+    // 窗口小的时候用户偏好可能超过当前能放下的上限，滑块和数字都按实际生效值显示，
+    // 但不动设置本身 —— 窗口拉大以后那个偏好还会回来
+    const shownScale = Math.min(settings.scale, scaleLimit);
+    scaleInput.value = String(Math.round(shownScale * 100));
     opacityOut.textContent = `${Math.round(settings.opacity * 100)}%`;
-    scaleOut.textContent = `${Math.round(settings.scale * 100)}%`;
+    scaleOut.textContent = `${Math.round(shownScale * 100)}%`;
   };
 
   return { sync };

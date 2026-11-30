@@ -18,6 +18,12 @@ export interface Settings {
   clickThrough: boolean;
   /** 开机自动启动（写入系统登录项） */
   autoStart: boolean;
+  /**
+   * 锁定：界面整体失去交互（不能拖动、不能点设置、不能缩放），
+   * 只留左下角那枚小锁可以点回来。跟「穿透」的区别是穿透把鼠标交给
+   * 下层窗口，锁定只是让这一层不响应。
+   */
+  locked: boolean;
 }
 
 export const THEMES: ReadonlyArray<{ id: ThemeId; label: string; opacity: number }> = [
@@ -40,6 +46,7 @@ export const DEFAULTS: Settings = {
   pin: "top",
   clickThrough: false,
   autoStart: false,
+  locked: false,
 };
 
 const STORAGE_KEY = "clock:settings:v1";
@@ -63,6 +70,7 @@ export function normalize(input: Partial<Settings> | null | undefined): Settings
     pin,
     clickThrough: typeof raw.clickThrough === "boolean" ? raw.clickThrough : DEFAULTS.clickThrough,
     autoStart: typeof raw.autoStart === "boolean" ? raw.autoStart : DEFAULTS.autoStart,
+    locked: typeof raw.locked === "boolean" ? raw.locked : DEFAULTS.locked,
   };
 }
 

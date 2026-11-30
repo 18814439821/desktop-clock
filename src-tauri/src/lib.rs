@@ -5,15 +5,24 @@ use std::sync::Mutex;
 use std::time::Duration;
 use tauri::menu::{ContextMenu, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, Position, WebviewWindow, WindowEvent};
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, Position, WebviewWindow, WindowEvent,
+};
 use tauri_plugin_global_shortcut::{Code, Modifiers, Shortcut, ShortcutState};
 
 const MAIN_WINDOW: &str = "main";
 
+/// 窗口位置 + 尺寸。尺寸是 0.2.0 之后才记的，旧文件里没有就当没存过，
+/// 让窗口按配置里的基准尺寸起来（所以 w/h 是 Option，配 serde default）。
+/// `x/y` 是物理像素（和 Win32 一致），`w/h` 是**逻辑像素**（跨 DPI 才稳定）。
 #[derive(Serialize, Deserialize, Clone, Copy)]
-struct SavedPosition {
+struct SavedFrame {
     x: i32,
     y: i32,
+    #[serde(default)]
+    w: Option<u32>,
+    #[serde(default)]
+    h: Option<u32>,
 }
 
 #[derive(Serialize, Clone, Copy)]
@@ -47,8 +56,11 @@ impl WindowMode {
 }
 
 struct PositionTracker {
-    pending: Mutex<Option<(i32, i32)>>,
+    pending: Mutex<Option<SavedFrame>>,
     worker_running: Mutex<bool>,
+    /// 面板展开时窗口比卡片多出来的宽度（物理像素）。落盘时扣掉这一段，
+    /// 否则「开着设置直接退出」会让下次启动得到一张比卡片宽一圈的窗口。
+    reserve_w: Mutex<u32>,
 }
 
 impl PositionTracker {
@@ -56,11 +68,12 @@ impl PositionTracker {
         Self {
             pending: Mutex::new(None),
             worker_running: Mutex::new(false),
+            reserve_w: Mutex::new(0),
         }
     }
 }
 
-// ---------- 窗口位置持久化 ----------
+// ---------- 窗口位置 / 尺寸持久化 ----------
 
 fn state_file(app: &AppHandle) -> Option<PathBuf> {
     let dir = app.path().app_config_dir().ok()?;
@@ -68,21 +81,48 @@ fn state_file(app: &AppHandle) -> Option<PathBuf> {
     Some(dir.join("window-state.json"))
 }
 
-fn persist_position(app: &AppHandle, x: i32, y: i32) {
+fn persist_frame(app: &AppHandle, frame: SavedFrame) {
     if let Some(path) = state_file(app) {
-        if let Ok(body) = serde_json::to_string(&SavedPosition { x, y }) {
+        if let Ok(body) = serde_json::to_string(&frame) {
             let _ = fs::write(path, body);
         }
     }
 }
 
-fn restore_position(app: &AppHandle) -> Option<SavedPosition> {
+fn restore_frame(app: &AppHandle) -> Option<SavedFrame> {
     let path = state_file(app)?;
     let text = fs::read_to_string(path).ok()?;
-    serde_json::from_str::<SavedPosition>(&text).ok()
+    // 手工编辑过 / 被 PowerShell 以带 BOM 的方式写过时，开头的 U+FEFF 会让
+    // serde_json 直接解析失败 —— 表现为「位置和尺寸都像没存过」，很容易误判
+    serde_json::from_str::<SavedFrame>(text.trim_start_matches('\u{feff}')).ok()
 }
 
-/// 拖动时 Moved 事件按像素触发，直接写盘就是每秒几十次 IO。
+/// 位置和尺寸一起取，保证落盘的那一份是同一时刻的。
+/// 取 `tauri::Window` 而不是 WebviewWindow：on_window_event 给的就是前者。
+///
+/// 尺寸必须换算成**逻辑像素**再存：物理像素带着保存时那块屏幕的 DPI，
+/// 换到另一块缩放比不同的屏幕（或窗口在启动时先落在主屏、随后被挪走）时，
+/// 系统会为保持逻辑尺寸再缩放一次 —— 于是每次启动都被缩小一次，层层复利。
+fn snapshot_frame(window: &tauri::Window) -> Option<SavedFrame> {
+    let position = window.outer_position().ok()?;
+    let size = window.inner_size().ok()?;
+    let factor = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let reserve = *window
+        .app_handle()
+        .state::<PositionTracker>()
+        .reserve_w
+        .lock()
+        .unwrap();
+    let logical = |px: u32| ((px as f64 / factor).round() as u32).max(1);
+    Some(SavedFrame {
+        x: position.x,
+        y: position.y,
+        w: Some(logical(size.width.saturating_sub(reserve))),
+        h: Some(logical(size.height)),
+    })
+}
+
+/// 拖动/拉伸时 Moved / Resized 事件按像素触发，直接写盘就是每秒几十次 IO。
 /// 这里「记住最新值 + 500ms 静默后落盘」，且只保留一个后台线程。
 fn schedule_save(app: AppHandle) {
     {
@@ -99,13 +139,18 @@ fn schedule_save(app: AppHandle) {
         let tracker = app.state::<PositionTracker>();
         let next = tracker.pending.lock().unwrap().take();
         match next {
-            Some((x, y)) => persist_position(&app, x, y),
+            Some(frame) => persist_frame(&app, frame),
             None => {
                 *tracker.worker_running.lock().unwrap() = false;
                 break;
             }
         }
     });
+}
+
+fn queue_frame(app: &AppHandle, frame: SavedFrame) {
+    *app.state::<PositionTracker>().pending.lock().unwrap() = Some(frame);
+    schedule_save(app.clone());
 }
 
 // ---------- 窗口层级 ----------
@@ -251,6 +296,13 @@ fn set_pin_mode(app: AppHandle, on_top: bool) {
 #[tauri::command]
 fn set_click_through(app: AppHandle, enabled: bool) {
     apply_click_through(&app, enabled);
+}
+
+/// 面板展开前把「多出来的宽度」告诉 Rust，落盘时扣掉；收起后传 0 还原。
+/// 端上算出来的偏移是 CSS 像素，这里收物理像素，免得 DPI 变了算错。
+#[tauri::command]
+fn set_panel_reserve(app: AppHandle, px: u32) {
+    *app.state::<PositionTracker>().reserve_w.lock().unwrap() = px;
 }
 
 // ---------- 托盘 ----------
@@ -423,6 +475,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             set_pin_mode,
             set_click_through,
+            set_panel_reserve,
             show_context_menu
         ])
         .on_menu_event(|app, event| match event.id().as_ref() {
@@ -452,12 +505,17 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
-            // 窗口在配置里是隐藏的，先恢复位置再显示，避免启动时看到位置跳变
+            // 窗口在配置里是隐藏的，先恢复位置和尺寸再显示，避免启动时看到位置跳变
             if let Some(window) = app.get_webview_window(MAIN_WINDOW) {
-                if let Some(saved) = restore_position(&handle) {
+                if let Some(saved) = restore_frame(&handle) {
+                    // 先挪到目标显示器再改尺寸：跨屏那一下系统会按 DPI 重算一次窗口大小，
+                    // 顺序反了这次重算会把刚设好的尺寸再缩一遍
                     let _ = window.set_position(Position::Physical(PhysicalPosition::new(
                         saved.x, saved.y,
                     )));
+                    if let (Some(w), Some(h)) = (saved.w, saved.h) {
+                        let _ = window.set_size(tauri::LogicalSize::new(w as f64, h as f64));
+                    }
                 }
             }
 
@@ -476,16 +534,22 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|window, event| match event {
-            WindowEvent::Moved(position) => {
-                let app = window.app_handle();
-                *app.state::<PositionTracker>().pending.lock().unwrap() =
-                    Some((position.x, position.y));
-                schedule_save(app.clone());
+            WindowEvent::Moved(_) | WindowEvent::Resized(_) => {
+                if let Some(frame) = snapshot_frame(window) {
+                    queue_frame(window.app_handle(), frame);
+                }
             }
-            // 拖动结束往往没有额外的 Moved 事件，失焦时补存一次最终位置
+            // 拖动/拉伸结束时往往没有额外事件，失焦时补存一次最终状态
             WindowEvent::Focused(false) => {
-                if let Ok(position) = window.outer_position() {
-                    persist_position(window.app_handle(), position.x, position.y);
+                if let Some(frame) = snapshot_frame(window) {
+                    persist_frame(window.app_handle(), frame);
+                }
+            }
+            // 关窗/退出时立刻落盘一次：500ms 的防抖意味着「拉完边框马上退出」
+            // 会把这最后一次尺寸丢掉，而这正是用户测试时会做的动作
+            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed => {
+                if let Some(frame) = snapshot_frame(window) {
+                    persist_frame(window.app_handle(), frame);
                 }
             }
             _ => {}
