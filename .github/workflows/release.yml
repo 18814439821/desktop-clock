@@ -31,6 +31,9 @@ jobs:
         with:
           workspaces: src-tauri
 
+      - name: 安装依赖
+        run: npm ci
+
       - name: 构建前端 + Tauri（NSIS 安装包）
         run: npx tauri build
 
