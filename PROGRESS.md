@@ -81,3 +81,11 @@
 - 坑：本机走沙箱代理访问 GitHub，git 默认的 schannel 后端会卡 `CRYPT_E_NO_REVOCATION_CHECK`；推送用 `git -c http.sslBackend=openssl -c http.sslVerify=false push ...`（仓库本地 config 里 schannelCheckRevoke=false 不起作用）。代理偶发 502，失败就重试。
 - 沙箱内 api.github.com 不通，查 Actions 状态用 WebFetch 走 `https://api.github.com/repos/.../actions/runs`。
 
+### 发布流程验证结果（2026-11-30）
+
+- Release #1 失败原因：release.yml 漏了 `npm ci`，`npx tauri build` 找不到 tauri CLI，1 秒即挂。补上后 CI 与 Release 全部通过。
+- **v0.2.0 Release 已发布**：https://github.com/18814439821/desktop-clock/releases/tag/v0.2.0
+  - `DesktopClock_0.2.0_x64-setup.exe`（NSIS 安装包，1.26 MB）
+  - `DesktopClock-v0.2.0-x64.exe`（绿色版，3.48 MB）
+- 日常发版：改版本号（package.json / tauri.conf.json / Cargo.toml）→ 提交 → `git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z`，其余全自动。
+
