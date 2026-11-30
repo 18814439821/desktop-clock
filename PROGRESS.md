@@ -192,3 +192,7 @@
 - 内容：锁定功能、边框拖拽缩放（内容等比跟随）、窗口尺寸记忆（含跨 DPI 复利缩小修复）。
 - 版本号统一升到 0.3.0（package.json / tauri.conf.json / Cargo.toml）。
 - 发布：`git tag -a v0.3.0 -m "锁定 + 边框缩放"` 后推标签，release.yml 在 windows-latest 上出 NSIS 安装包 + 绿色版 exe。
+- 结果（2026-11-30 17:27）：Release 工作流成功，**v0.3.0 已发布**
+  https://github.com/18814439821/desktop-clock/releases/tag/v0.3.0
+  - `DesktopClock_0.3.0_x64-setup.exe`（NSIS 安装包，1.21 MB）
+  - `DesktopClock-v0.3.0-x64.exe`（绿色版，3.49 MB）
