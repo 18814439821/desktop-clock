@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <title>翻页动画 · 预览</title>
+  </head>
+  <!--
+    翻页动画的离线检查页：把 DigitStrip 单独挂起来，按 ?phase= 把动画停在
+    某一帧再截图，省得盯着真实时钟等整分钟。
+      ?phase=top&t=90     上半叶翻到一半
+      ?phase=bottom&t=70  下半叶翻到一半
+      ?from=12:34&to=12:59  指定翻页前后的值
+  -->
+  <body data-theme="graphite">
+    <div class="widget">
+      <main class="clock">
+        <div class="time">
+          <span class="meridiem"></span>
+          <span class="hm" id="hm"></span>
+          <span class="ss" id="ss"></span>
+        </div>
+        <div class="meta">11月27日 星期五</div>
+      </main>
+    </div>
+    <script type="module">
+      import "/src/style.css";
+      import { DigitStrip } from "/src/flip.ts";
+
+      const q = new URLSearchParams(location.search);
+      const body = document.body;
+      const root = document.documentElement;
+
+      body.dataset.theme = q.get("theme") ?? "graphite";
+      body.classList.add("preview");
+      root.style.setProperty("--alpha", q.get("alpha") ?? "0.72");
+      root.style.setProperty("--scale", q.get("scale") ?? "1");
+      if (q.has("w")) {
+        root.style.setProperty("--clock-w", `${q.get("w")}px`);
+        root.style.setProperty("--widget-w", `${q.get("w")}px`);
+      }
+
+      // 无头模式下 rAF 不一定被驱动，用 setTimeout 等布局落定即可
+      const settle = (ms = 60) => new Promise((r) => setTimeout(r, ms));
+
+      const hm = new DigitStrip(document.getElementById("hm"));
+      const ss = new DigitStrip(document.getElementById("ss"));
+      ss.set(q.get("ss") ?? "59", false);
+      hm.set(q.get("from") ?? "12:34", false);
+      await settle();
+
+      hm.set(q.get("to") ?? "12:35", true);
+      await settle();
+
+      const phase = q.get("phase");
+      const t = Number(q.get("t") ?? 90);
+      const diag = [];
+      try {
+        const anims = document.getAnimations();
+        diag.push(`anims=${anims.length}`);
+        if (phase === "top") {
+          const [top] = anims;
+          top.pause();
+          top.currentTime = t;
+          diag.push(`top=${top.playState}@${top.currentTime}`);
+        } else if (phase === "bottom") {
+          // 上半叶直接跳到终帧 → onfinish 触发 → 下半叶开始，再把它停住
+          const [top] = anims;
+          top.finish();
+          await new Promise((r) => setTimeout(r, 80));
+          const rest = document.getAnimations();
+          diag.push(`rest=${rest.length}`);
+          for (const anim of rest) {
+            anim.pause();
+            anim.currentTime = t;
+          }
+        }
+        const flap = document.querySelector(".flip:last-of-type .f-top");
+        const box = document.querySelector(".flip:last-of-type");
+        if (flap && box) {
+          const fr = flap.getBoundingClientRect();
+          const br = box.getBoundingClientRect();
+          diag.push(
+            `flap=${Math.round(fr.left - br.left)},${Math.round(fr.top - br.top)} ${Math.round(fr.width)}x${Math.round(fr.height)}`,
+            `tf=${getComputedStyle(flap).transform}`,
+            `vis=${getComputedStyle(flap).visibility}`,
+          );
+        }
+      } catch (error) {
+        diag.push(`ERR ${error.message}`);
+      }
+      // 诊断信息放标题里，由 cdp-shot.mjs 打印出来，不污染截图
+      document.title = diag.length ? diag.join(" | ") : "ready";
+    </script>
+  </body>
+</html>

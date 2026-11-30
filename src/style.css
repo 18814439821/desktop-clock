@@ -1,0 +1,506 @@
+:root {
+  --alpha: 0.72;
+  --scale: 1;
+  --radius: 16px;
+  --accent: #e2a33c;
+  --text-shadow: none;
+
+  /* 设置关闭时窗口刚好是时钟卡片大小；展开时向右加宽，时钟位置不动 */
+  --clock-w: 340px;
+  --panel-w: 258px;
+  --gap: 8px;
+  --widget-w: var(--clock-w);
+}
+
+body.panel-open {
+  --widget-w: calc(var(--clock-w) + var(--gap) + var(--panel-w));
+}
+
+body[data-theme="graphite"] {
+  --card-rgb: 20, 20, 22;
+  --card-base-alpha: 1;
+  --fg: #f2f2f4;
+  --fg-dim: rgba(242, 242, 244, 0.52);
+  --border-color: rgba(255, 255, 255, 0.1);
+  --panel-bg: rgba(24, 24, 27, 0.97);
+  --chip-bg: rgba(255, 255, 255, 0.07);
+  --chip-fg: rgba(242, 242, 244, 0.7);
+  --chip-active-bg: rgba(255, 255, 255, 0.16);
+  --chip-active-fg: #ffffff;
+  /* 翻页卡片：石墨底上一层次白，中缝是压暗的细线 */
+  --flip-fill: rgba(255, 255, 255, 0.055);
+  --flip-seam: rgba(0, 0, 0, 0.45);
+}
+
+body[data-theme="paper"] {
+  --card-rgb: 250, 250, 248;
+  --card-base-alpha: 1;
+  --fg: #1b1b1e;
+  --fg-dim: rgba(27, 27, 30, 0.5);
+  --border-color: rgba(0, 0, 0, 0.1);
+  --panel-bg: rgba(252, 252, 250, 0.99);
+  --chip-bg: rgba(0, 0, 0, 0.05);
+  --chip-fg: rgba(27, 27, 30, 0.64);
+  --chip-active-bg: rgba(0, 0, 0, 0.12);
+  --chip-active-fg: #101013;
+  --flip-fill: rgba(0, 0, 0, 0.04);
+  --flip-seam: rgba(0, 0, 0, 0.16);
+}
+
+body[data-theme="ghost"] {
+  --card-rgb: 0, 0, 0;
+  --card-base-alpha: 0;
+  --fg: #ffffff;
+  --fg-dim: rgba(255, 255, 255, 0.72);
+  --border-color: transparent;
+  --panel-bg: rgba(24, 24, 27, 0.97);
+  --chip-bg: rgba(255, 255, 255, 0.07);
+  --chip-fg: rgba(242, 242, 244, 0.7);
+  --chip-active-bg: rgba(255, 255, 255, 0.16);
+  --chip-active-fg: #ffffff;
+  --text-shadow: 0 1px 4px rgba(0, 0, 0, 0.55);
+  /* 无底主题没有卡片衬底，翻页片只能靠自己那层白纱站住 */
+  --flip-fill: rgba(255, 255, 255, 0.085);
+  --flip-seam: rgba(0, 0, 0, 0.3);
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  background: transparent;
+  overflow: hidden;
+}
+
+body {
+  font-family: "Segoe UI Variable Display", "Segoe UI", system-ui, -apple-system,
+    "PingFang SC", "Microsoft YaHei", sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  cursor: default;
+}
+
+/* 浏览器预览：铺背景并把窗口按真实尺寸摆出来 */
+body.preview {
+  background: linear-gradient(135deg, #1d2027 0%, #2f3440 55%, #3a3f4d 100%);
+  display: grid;
+  place-items: center;
+}
+
+body.preview .widget {
+  position: relative;
+  inset: auto;
+  height: 210px;
+}
+
+.widget {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--widget-w);
+  height: 100%;
+}
+
+main.clock {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--clock-w);
+  height: 100%;
+  box-sizing: border-box;
+  padding: 12px 16px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: var(--radius);
+  background: rgba(var(--card-rgb), calc(var(--card-base-alpha) * var(--alpha)));
+  border: 1px solid var(--border-color);
+  color: var(--fg);
+  text-shadow: var(--text-shadow);
+  overflow: hidden;
+}
+
+/* max-content + nowrap：让元素宽度等于文字真实宽度，既不会被容器压窄
+   导致测量失真，也不会把 AM/PM 挤到第二行 */
+.time {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  line-height: 1;
+  width: max-content;
+  white-space: nowrap;
+}
+
+.hm {
+  font-size: calc(58px * var(--scale));
+  font-weight: 300;
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+.ss {
+  font-size: calc(20px * var(--scale));
+  font-weight: 400;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* 数字条：卡片底面各自定位，底边对齐（= 原来的基线对齐），
+   字号改了整条自动按 em 缩放 */
+.hm,
+.ss {
+  display: flex;
+  align-items: flex-end;
+}
+
+/* ── 翻页卡片 ──────────────────────────────────────────────
+   一位数字一枚卡片，沿中缝一分为二。翻页时上半叶带着旧值绕中缝向下
+   翻走，下半叶带着新值翻上来；上半的静态层在叶子盖住时就已换成新值，
+   所以看到的是「旧的翻走、新的露出」，而不是数字直接跳变。 */
+/* 翻页卡片的量值：卡片高度、上下偏移、中缝位置都由 flip.ts 按字体墨迹
+   实测后写到 .hm / .ss 上，这里的默认值只是没量到时的兜底。
+   别在 .flip 里再声明一次同名变量，否则会把祖先上的实测值挡住。
+   所有偏移都用 em：字号变了整条自动跟着缩放，不需要另设一套尺寸 */
+:root {
+  --flip-h: 1em;
+  --flip-top: 0em;
+  --flip-split: 0.5em;
+  --flip-r: 0.1em;
+}
+
+.flip {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  width: 0.58em;
+  height: var(--flip-h);
+  margin: 0 0.01em;
+  /* 透视放在卡片上，翻叶才有厚度感；em 单位保证缩放时观感一致 */
+  perspective: 7em;
+  perspective-origin: 50% 50%;
+}
+
+.flip .box {
+  position: absolute;
+  left: 0;
+  width: 100%;
+  overflow: hidden;
+  background: var(--flip-fill);
+  backface-visibility: hidden;
+}
+
+/* 字符本身仍按 1em 行盒排版（和纯文字时的位置一模一样），
+   卡片只是围着它裁了一圈；top 用实测偏移推上去 */
+.flip .box i {
+  position: absolute;
+  left: 0;
+  top: var(--flip-top);
+  width: 100%;
+  height: 1em;
+  font-style: normal;
+  text-align: center;
+  line-height: 1em;
+}
+
+.flip .b-top,
+.flip .f-top {
+  top: 0;
+  height: var(--flip-split);
+  border-radius: var(--flip-r) var(--flip-r) 0 0;
+  box-shadow: inset 0 -1px 0 var(--flip-seam);
+  transform-origin: 50% 100%;
+}
+
+.flip .b-bot,
+.flip .f-bot {
+  top: var(--flip-split);
+  bottom: 0;
+  border-radius: 0 0 var(--flip-r) var(--flip-r);
+  transform-origin: 50% 0;
+}
+
+/* 下半层的字整体上移一个中缝，露出同一枚字的下面一半 */
+.flip .b-bot i,
+.flip .f-bot i {
+  top: calc(var(--flip-top) - var(--flip-split));
+}
+
+.flip .b-top {
+  z-index: 1;
+}
+
+.flip .b-bot {
+  z-index: 1;
+}
+
+/* 静止时两片叶子都藏着，翻的时候由 JS 打开，所以这里可以放心画明暗 */
+.flip .flap {
+  z-index: 2;
+  visibility: hidden;
+  will-change: transform;
+}
+
+.flip .flap::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+/* 往下翻走的上半叶越翻越暗（远离光源），翻上来的下半叶从阴影里亮起来 */
+.flip .f-top::after {
+  background: linear-gradient(to bottom, rgba(0, 0, 0, 0) 35%, rgba(0, 0, 0, 0.24));
+}
+
+.flip .f-bot::after {
+  background: linear-gradient(to top, rgba(0, 0, 0, 0) 35%, rgba(0, 0, 0, 0.28));
+}
+
+/* 冒号之类的非数字位：给点侧边空白，替代原来的 letter-spacing 收紧 */
+.cell {
+  display: block;
+  flex: 0 0 auto;
+  padding: 0 0.04em;
+}
+
+.cell i {
+  font-style: normal;
+}
+
+.meridiem {
+  font-size: calc(12px * var(--scale));
+  color: var(--fg-dim);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.meta {
+  font-size: calc(12px * var(--scale));
+  letter-spacing: 0.08em;
+  color: var(--fg-dim);
+  width: max-content;
+  white-space: nowrap;
+}
+
+.ss.hidden,
+.meridiem:empty {
+  display: none;
+}
+
+.gear {
+  position: absolute;
+  left: calc(var(--clock-w) - 31px);
+  bottom: 7px;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--fg-dim);
+  opacity: 0;
+  transition: opacity 0.15s ease;
+  cursor: default;
+}
+
+.widget:hover .gear,
+.gear:focus-visible {
+  opacity: 0.75;
+}
+
+.gear:hover {
+  opacity: 1;
+  background: rgba(127, 127, 127, 0.18);
+}
+
+body.panel-open .gear {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.panel {
+  position: absolute;
+  left: calc(var(--clock-w) + var(--gap));
+  top: 0;
+  width: var(--panel-w);
+  height: 100%;
+  box-sizing: border-box;
+  display: none;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 10px 8px;
+  border-radius: var(--radius);
+  background: var(--panel-bg);
+  border: 1px solid var(--border-color);
+  color: var(--fg);
+}
+
+body.panel-open .panel {
+  display: flex;
+}
+
+/* 靠屏幕右边缘时面板翻到左边：面板占 0 位，时钟右移一个面板宽度 */
+body.panel-left .panel {
+  left: 0;
+}
+
+body.panel-left main.clock {
+  left: calc(var(--panel-w) + var(--gap));
+}
+
+body.panel-left .gear {
+  left: calc(var(--panel-w) + var(--gap) + var(--clock-w) - 31px);
+}
+
+.panel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12px;
+  color: var(--fg-dim);
+  letter-spacing: 0.06em;
+  margin-bottom: 3px;
+}
+
+.icon-btn {
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font-size: 11px;
+  padding: 2px 4px;
+  border-radius: 5px;
+  cursor: default;
+}
+
+.icon-btn:hover {
+  background: var(--chip-bg);
+  color: var(--fg);
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 19px;
+}
+
+.label {
+  flex: 0 0 32px;
+  font-size: 12px;
+  color: var(--fg-dim);
+}
+
+.chips {
+  display: flex;
+  gap: 4px;
+}
+
+.chip {
+  border: none;
+  border-radius: 7px;
+  padding: 4px 7px;
+  font-size: 12px;
+  font-family: inherit;
+  background: var(--chip-bg);
+  color: var(--chip-fg);
+  cursor: default;
+  white-space: nowrap;
+}
+
+.chip.active {
+  background: var(--chip-active-bg);
+  color: var(--chip-active-fg);
+}
+
+input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  accent-color: var(--accent);
+  cursor: default;
+}
+
+.value {
+  flex: 0 0 32px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--fg-dim);
+  font-variant-numeric: tabular-nums;
+}
+
+.panel-foot,
+.panel-actions {
+  margin-top: auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.panel-actions {
+  margin-top: 2px;
+}
+
+.hints {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: auto;
+}
+
+.hints span {
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--fg-dim);
+  opacity: 0.72;
+}
+
+.hints .note {
+  color: var(--accent);
+  opacity: 1;
+}
+
+.hints .note:empty {
+  display: none;
+}
+
+.save-btn {
+  flex: 0 0 auto;
+  border: none;
+  border-radius: 7px;
+  padding: 4px 10px;
+  font-family: inherit;
+  font-size: 11px;
+  background: var(--accent);
+  color: #17171a;
+  cursor: default;
+}
+
+.save-btn:hover {
+  filter: brightness(1.08);
+}
+
+.hint {
+  font-size: 11px;
+  color: var(--fg-dim);
+  opacity: 0.7;
+}
+
+.link-btn {
+  flex: 0 0 auto;
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font-family: inherit;
+  font-size: 11px;
+  padding: 2px 0;
+  cursor: default;
+}
+
+.link-btn:hover {
+  color: var(--fg);
+}

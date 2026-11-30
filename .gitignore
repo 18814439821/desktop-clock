@@ -1,0 +1,12 @@
+node_modules
+dist
+dist-ssr
+*.local
+.DS_Store
+
+src-tauri/target
+src-tauri/gen
+
+# python 脚本运行的临时产物
+__pycache__/
+*.pyc

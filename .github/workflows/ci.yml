@@ -1,0 +1,35 @@
+name: CI
+
+# 平时提交的快速检查：前端类型检查 + 产物构建 + Rust 侧编译检查
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}\target
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: 前端类型检查 + 构建
+        run: npm run build
+
+      - name: Rust 编译检查（不产出二进制）
+        run: cargo check
+        working-directory: src-tauri

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>桌面时钟</title>
+  </head>
+  <body data-theme="graphite">
+    <div class="widget" id="widget">
+      <main class="clock" data-tauri-drag-region>
+        <div class="time" data-tauri-drag-region>
+          <span class="meridiem" id="meridiem"></span>
+          <span class="hm" id="hm">--:--</span>
+          <span class="ss" id="ss">--</span>
+        </div>
+        <div class="meta" id="meta" data-tauri-drag-region>&nbsp;</div>
+      </main>
+
+      <button class="gear" id="gear" type="button" aria-label="设置" title="设置">
+        <svg width="15" height="15" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M2.5 5h11M2.5 11h11" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" />
+          <circle cx="6" cy="5" r="1.9" fill="currentColor" />
+          <circle cx="10" cy="11" r="1.9" fill="currentColor" />
+        </svg>
+      </button>
+
+      <section class="panel" id="panel" aria-label="时钟设置"></section>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

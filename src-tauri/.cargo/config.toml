@@ -1,0 +1,3 @@
+# C 盘空间紧张，编译产物统一放到 D 盘（体积可达 2-3GB）
+[build]
+target-dir = "D:/cargo-target/desktop-clock"
