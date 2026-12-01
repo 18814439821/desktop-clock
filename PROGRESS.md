@@ -457,3 +457,7 @@ IP 预填改成**多源依次降级**：`ipwho.is` → `ipinfo.io` → `ipapi.co
   以及**修复**「反复开关设置后窗口越关越宽、时间越来越大」。
 - 版本号统一升到 0.4.0（package.json / tauri.conf.json / Cargo.toml）。
 - 发版后发现的问题归入下个版本再处理（如有）。
+- 结果（2026-12-01 15:33）：Release 工作流成功，**v0.4.0 已发布**
+  https://github.com/18814439821/desktop-clock/releases/tag/v0.4.0
+  - `DesktopClock_0.4.0_x64-setup.exe`（NSIS 安装包，1.21 MB）
+  - `DesktopClock-v0.4.0-x64.exe`（绿色版，3.33 MB）
