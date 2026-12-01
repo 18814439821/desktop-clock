@@ -570,3 +570,13 @@ GitHub 仓库 → Settings → Secrets and variables → Actions，加两条：
 用法：先 base64 解码 pubkey/.sig 成明文文件，再
 `cargo run --release -- pubkeys.txt setup.exe sigkeys.txt`。
 
+## v0.5.1 发布（2026-12-01）
+
+- 内容：**仅版本号 bump**，专为验证「检测 → 下载 → 验签 → 安装 → 重启」整段链路。
+- `latest.json` 已指向 0.5.1（`pub_date=2026-12-01T09:15:59Z`）。
+- 验证路径：装 v0.5.0 → 启动 → 8 秒后自动拉 latest.json → 后台下载 0.5.1 →
+  标题栏版本号从 `v0.5.0` 变高亮「重启升级」→ 点击 → passive 进度窗 →
+  应用自动退出 → 安装器重启新版 → 标题栏显示 `v0.5.1`。
+- 判定标准：面板标题栏文字从 `v0.5.0` 变成 `v0.5.1` 即整条链路打通。
+
+
