@@ -146,20 +146,28 @@ const currentWindowSize = async (): Promise<{ w: number; h: number }> => {
  * 边框什么都不会变（被高度卡住），手感像坏了。
  * 放大过头导致内容放不下时，再由 measureScaleLimit 把字号收回来。
  *
- * 面板展开时面板宽度本身也按 fit 缩放，所以方程是「隐式」的 ——
- * 迭代几轮就收敛（面板只占 266，宽度项斜率 0.78）。
+ * **只喂卡片尺寸**（不含面板占位）：面板展开时窗口会加宽，如果拿整窗宽度算
+ * fit，展开/收起各算一次、两次的宽度基准还不一样，误差会累积 —— 表现就是
+ * 「反复开关设置后时间越来越大」。浏览器预览没有真实加宽，只能从宽度里扣。
  */
-const computeFit = (winW: number, winH: number): number => {
-  let value = Math.max(winW / BASE_W, winH / BASE_H);
-  if (isPanelOpen()) {
+const computeFit = (cardW: number, cardH: number): number => {
+  let value = Math.max(cardW / BASE_W, cardH / BASE_H);
+  if (!isTauri && isPanelOpen()) {
     for (let i = 0; i < 3; i += 1) {
-      value = Math.max((winW - (PANEL_W + GAP) * value) / BASE_W, winH / BASE_H);
+      value = Math.max((cardW - (PANEL_W + GAP) * value) / BASE_W, cardH / BASE_H);
     }
   }
   return clamp(value, FIT_RANGE[0], FIT_RANGE[1]);
 };
 
 let fit = 1;
+
+/**
+ * 卡片本身（不含面板那一段）的窗口尺寸，CSS 像素。
+ * 面板展开期间窗口尺寸变了，但它不代表卡片尺寸，所以单独记着；
+ * 收起时按这个值精确还原，不再「加上再加回」地算，避免逐次漂移。
+ */
+let cardSize = { w: BASE_W, h: BASE_H };
 
 /** 把 fit 写到根节点上，字号也跟着重算 */
 const applyFit = (next: number): void => {
@@ -227,8 +235,12 @@ const syncFit = (): void => {
   if (syncFitFrame) return;
   syncFitFrame = requestAnimationFrame(() => {
     syncFitFrame = 0;
-    void currentWindowSize().then(({ w, h }) => {
-      const next = computeFit(w, h);
+    void (async () => {
+      // 面板展开时窗口里有一段是面板，不能拿它当卡片尺寸，否则 fit 会跟着变
+      const expanded = isTauri && isPanelOpen();
+      const size = expanded ? cardSize : await currentWindowSize();
+      if (!expanded) cardSize = { w: size.w, h: size.h };
+      const next = computeFit(size.w, size.h);
       if (Math.abs(next - fit) < 0.002) {
         scheduleFit();
         return;
@@ -237,7 +249,7 @@ const syncFit = (): void => {
       scaleLimit = SCALE_RANGE[1];
       applyFit(next);
       scheduleFit();
-    });
+    })();
   });
 };
 
@@ -418,13 +430,15 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
     const win = getCurrentWindow();
     // 面板和间距都是按 fit 缩放的，加宽量同样是 (258 + 8) * fit
     const sideOffset = (PANEL_W + GAP) * fit;
-    const wide = size.w + sideOffset;
 
     if (!open) {
       // 先清掉预留宽度，再缩窗口：缩的那一下触发的 Resized 就会把正确尺寸落盘
       await setPanelReserve(0);
       document.body.classList.remove("panel-left");
-      await win.setSize(new LogicalSize(Math.max(BASE_W * FIT_RANGE[0], wide - sideOffset * 2), size.h));
+      // 精确还原到展开前记下的卡片尺寸。以前是「当前宽 - 面板宽」现算，
+      // 而展开/收起两次用的 fit 不是同一个（展开时 fit 会被重算），
+      // 差值就留在窗口上，反复开关越关越宽 → 时间越来越大。
+      await win.setSize(new LogicalSize(cardSize.w, cardSize.h));
       // 先缩窗口再缩上限，反过来会被系统立刻夹到新上限
       await win.setMaxSize(new LogicalSize(MAX_CLOSED.w, MAX_CLOSED.h));
       if (mirrorShift > 0) {
@@ -434,6 +448,10 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
       }
       return;
     }
+
+    // 展开前的窗口就是卡片本身，记下来供收起时还原（也供 fit 计算使用）
+    cardSize = { w: size.w, h: size.h };
+    const wide = cardSize.w + sideOffset;
 
     const [position, monitor, scale] = await Promise.all([
       win.outerPosition(),
@@ -449,7 +467,7 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
     await setPanelReserve(Math.round(sideOffset * scale));
     // 先放宽上限，再加宽窗口，否则 setSize 会被旧上限夹住
     await win.setMaxSize(new LogicalSize(MAX_OPEN.w, MAX_OPEN.h));
-    await win.setSize(new LogicalSize(wide, size.h));
+    await win.setSize(new LogicalSize(wide, cardSize.h));
 
     if (overflowRight && monitor) {
       // 面板放左边：整行反向排布，窗口整体左移，时钟位置不动
@@ -547,6 +565,13 @@ if (isTauri) {
     void win.onResized(() => syncFit());
     // 配置里给的是「展开后」的上限，启动时窗口是收起的，先收紧
     void win.setMaxSize(new LogicalSize(MAX_CLOSED.w, MAX_CLOSED.h));
+    // 旧版本（0.3.0 及以前）反复开关设置会把窗口越撑越宽并落盘，
+    // setMaxSize 不会回头把已有的超大窗口缩回去，所以这里显式收一次
+    void currentWindowSize().then(({ w, h }) => {
+      if (w > MAX_CLOSED.w + 1 || h > MAX_CLOSED.h + 1) {
+        void win.setSize(new LogicalSize(Math.min(w, MAX_CLOSED.w), Math.min(h, MAX_CLOSED.h)));
+      }
+    });
   });
 } else {
   window.addEventListener("resize", syncFit);
