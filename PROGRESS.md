@@ -537,7 +537,7 @@ GitHub 仓库 → Settings → Secrets and variables → Actions，加两条：
 
 ### 七、验证记录
 
-已完成（2026-12-01）：
+已完成（2026-12-01，v0.5.0 发布前）：
 
 - `cargo check` 通过（tauri-plugin-updater 2.14.1 + reqwest + minisign-verify 全部编译通过）。
 - `npm run build` 通过（tsc + vite）。
@@ -545,9 +545,28 @@ GitHub 仓库 → Settings → Secrets and variables → Actions，加两条：
 - 本地预演 `latest.json` 生成：version / signature / url 三个字段正确，无 BOM（首字节 `{`）。
 - 面板 UI：标题栏右侧「更新」按钮 + 关闭按钮排布正常，面板溢出 1px（亚像素，改动前就有）。
 
-待验证（发 v0.5.0 之后）：
+已完成（2026-12-01 17:05，v0.5.0 发布后）：
 
-1. CI 产出 `latest.json` 并挂到 Release（手动 `curl` 一次 endpoint 看 302 与内容）。
-2. 装 v0.5.0 安装版 → 面板版本号显示 `v0.5.0` → 点一下显示「已最新」（验证 HTTP + 解析 + 版本比对）。
-3. 真正走一遍下载/验签/安装/重启，需要**再发一个 v0.5.1**（v0.5.0 才能把自己升上去）。
+- Release #6 成功，`v0.5.0` 已发布：
+  `DesktopClock_0.5.0_x64-setup.exe`（1.88 MB）+ `.sig`（444 B）+ `latest.json`（775 B）+ 绿色版 exe。
+- `https://github.com/18814439821/desktop-clock/releases/latest/download/latest.json` 返回 200，
+  内容：`version=0.5.0`、`pub_date=2026-12-01T09:02:52Z`、url 指向 v0.5.0 的 setup.exe。
+- **签名验签通过**（关键）：把 GitHub 上的 setup.exe + .sig 拉回本地，用
+  `tauri.conf.json` 里的 pubkey 解析后调 `minisign_verify` 校验 → `OK 签名与公钥匹配`。
+  说明 Secrets 里的私钥、仓库里的公钥、CI 产出的签名三者一致，后续版本不会卡在验签。
+  （注意：pubkey 和 .sig 都是「base64 套 minisign 明文」双层结构，校验前要先剥一层 base64。）
+
+待验证（需要装 v0.5.0 之后）：
+
+1. 装 v0.5.0 安装版 → 面板版本号显示 `v0.5.0` → 点一下显示「已最新」
+   （验证 HTTP 请求 + JSON 解析 + semver 比对；同样也是验证 CSP/代理没挡路）。
+2. 真正走一遍下载/验签/安装/重启，需要**再发一个 v0.5.1**（v0.5.0 才能把自己升上去）。
+   预期表现：启动 8 秒后后台下载 → 版本号变高亮「重启升级」→ 点击 → passive 进度窗 →
+   应用退出 → 装完自动重启 → 版本号显示 v0.5.1。
+
+### 八、验证工具（临时，未入库）
+
+验签用的临时工程在 `D:\tmp\sigcheck`（minisign-verify + 20 行 main.rs），
+用法：先 base64 解码 pubkey/.sig 成明文文件，再
+`cargo run --release -- pubkeys.txt setup.exe sigkeys.txt`。
 
