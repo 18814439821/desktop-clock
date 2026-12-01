@@ -17,6 +17,10 @@ jobs:
       # 仓库里的 src-tauri/.cargo/config.toml 把编译产物指到了开发机的 D 盘，
       # CI 上用环境变量覆盖回工作区（CARGO_TARGET_DIR 优先级高于 config）
       CARGO_TARGET_DIR: ${{ github.workspace }}\target
+      # 更新包的签名密钥。没有它 createUpdaterArtifacts 会直接构建失败，
+      # 故意不设默认值 —— 让缺密钥在 CI 上立刻暴露，而不是悄悄出一个不能更新的包
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
 
@@ -46,7 +50,52 @@ jobs:
           Copy-Item "$env:CARGO_TARGET_DIR\release\desktop-clock.exe" `
             "dist-release\DesktopClock-$env:REF_NAME-x64.exe"
           Copy-Item "$env:CARGO_TARGET_DIR\release\bundle\nsis\*.exe" "dist-release\"
+          # 更新包的签名（和安装包同名，只是多了 .sig）
+          Copy-Item "$env:CARGO_TARGET_DIR\release\bundle\nsis\*.exe.sig" "dist-release\"
           Get-ChildItem dist-release | Select-Object Name, Length
+
+      - name: 生成 latest.json
+        if: ${{ startsWith(github.ref, 'refs/tags/') }}
+        shell: pwsh
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          # 必须显式 -Encoding utf8：配置里有中文，用系统默认编码读会变乱码，
+          # 静默解析出空版本号，出的包谁也更新不了
+          $conf = Get-Content src-tauri/tauri.conf.json -Raw -Encoding utf8 | ConvertFrom-Json
+          $version = $conf.version
+          if (-not $version) { throw "读不到版本号，检查 tauri.conf.json 编码" }
+
+          $setup = Get-ChildItem dist-release -Filter "*_x64-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "找不到 NSIS 安装包" }
+
+          # 签名文件内容是客户端验签的唯一依据，必须原样（单行 base64）进来
+          $sigPath = "$($setup.FullName).sig"
+          if (-not (Test-Path $sigPath)) { throw "缺少签名文件 $sigPath" }
+          $signature = (Get-Content $sigPath -Raw -Encoding utf8).Trim()
+          if (-not $signature) { throw "签名文件是空的" }
+
+          $notes = (& git log -1 --pretty=%s) -join " "
+          $data = [ordered]@{
+            version  = $version
+            notes    = $notes
+            pub_date = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+            platforms = [ordered]@{
+              "windows-x86_64" = [ordered]@{
+                signature = $signature
+                url       = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/$env:REF_NAME/$($setup.Name)"
+              }
+            }
+          }
+          $json = $data | ConvertTo-Json -Depth 5
+          # 必须无 BOM：reqwest 那边的 serde_json 不认 BOM，带了就是「检查更新失败」
+          [System.IO.File]::WriteAllText(
+            "$PWD/dist-release/latest.json",
+            $json,
+            [System.Text.UTF8Encoding]::new($false)
+          )
+          Get-Content dist-release/latest.json
 
       - name: 手动触发的运行上传为 Artifacts
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}

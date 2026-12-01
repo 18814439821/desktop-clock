@@ -3,7 +3,7 @@
 > 任何会话开始前先读这份文档。每完成一个任务或有关键决策，都要更新这里。
 > 目标：免安装包 < 5 MB 的 Windows 桌面悬浮时钟（对标 Catime / Pomodroid）。
 
-## 当前状态：天气显示已完成（真机验证通过），下一个是农历与节气
+## 当前状态：自动更新已接入（v0.5.0，待发版验证），下一个是农历与节气
 
 - 构建产物：`D:\cargo-target\desktop-clock\release\`（exe 3.49 MB / NSIS 安装包 1.21 MB，v0.3.0）
 - 技术栈：Tauri 2 + 原生 TS（无框架）+ vite，target 目录在 D 盘（C 盘空间紧张）
@@ -18,8 +18,9 @@
 | 3 | 锁定功能（小图标切换，锁定后界面不可操作/不可拖动/不可缩放） | ✅ 完成（2026-11-30） |
 | 4 | 边框拖拽调整整体大小，内部时间等等比跟随 | ✅ 完成（2026-11-30） |
 | 5 | 天气显示（Open-Meteo + 多源 IP 预填 + 城市搜索） | ✅ 完成（2026-12-01，真机验证通过） |
-| 6 | 农历与节气显示 | ⬜ 待做 |
-| 7 | 多时区多窗口 | ⬜ 待做 |
+| 6 | 自动检查版本 + 自动更新 | ✅ 代码完成（2026-12-01），待发 v0.5.0 验证 |
+| 7 | 农历与节气显示 | ⬜ 待做 |
+| 8 | 多时区多窗口 | ⬜ 待做 |
 
 > 3、4 的先后顺序：锁定先做。它定义的是「窗口可交互 / 不可交互」这个状态，
 > 缩放和拖拽都只是这个状态下的能力；反过来做的话，缩放逻辑要改两遍
@@ -461,3 +462,92 @@ IP 预填改成**多源依次降级**：`ipwho.is` → `ipinfo.io` → `ipapi.co
   https://github.com/18814439821/desktop-clock/releases/tag/v0.4.0
   - `DesktopClock_0.4.0_x64-setup.exe`（NSIS 安装包，1.21 MB）
   - `DesktopClock-v0.4.0-x64.exe`（绿色版，3.33 MB）
+
+## 任务 6 自动更新 · 实现记录（2026-12-01，v0.5.0）
+
+### 一、方案
+
+Tauri 官方 `tauri-plugin-updater`。客户端定时拉 GitHub Release 上的 `latest.json`，
+比对 semver → 后台静默下载 → 校验 minisign 签名 → 面板提示「重启升级」→
+调 NSIS 静默安装（`passive` 模式带进度条）→ 安装器装完自动拉起新版。
+
+**用户选定策略：静默下载，提示装。** 不打断看时间，下载完由用户挑时机点重启。
+
+### 二、签名密钥（最关键的资产）
+
+- 私钥：`C:\Users\yqwl\.tauri\desktop-clock.key`（**仓库外**，已在 .gitignore 之外的位置）
+- 密码：`C:\Users\yqwl\.tauri\desktop-clock.key.password`
+- 公钥：写在 `tauri.conf.json` → `plugins.updater.pubkey`
+- 生成命令：`npx tauri signer generate -w "C:/Users/yqwl/.tauri/desktop-clock.key" -p "<密码>"`
+
+**丢了私钥或密码 = 所有已装出去的用户永远收不到更新**（公钥固化在旧版本里，换钥无效）。
+备份建议：私钥内容 + 密码一起存进密码管理器。
+
+### 三、改动清单
+
+| 文件 | 改动 |
+|------|------|
+| `src-tauri/Cargo.toml` | `tauri-plugin-updater = "2"` |
+| `src-tauri/src/lib.rs` | 注册插件；新增 `is_installed`、`open_release_page` 命令 |
+| `src-tauri/tauri.conf.json` | `createUpdaterArtifacts: true`、`plugins.updater`（pubkey/endpoints/installMode: passive） |
+| `src-tauri/capabilities/default.json` | `updater:default` |
+| `src/update.ts` | 新增：状态机 + 定时检查 + 下载/安装 |
+| `src/panel.ts` | 标题栏右侧加版本号按钮，`sync` 多收一个 `UpdateView` |
+| `src/main.ts` | 接 `startUpdater`，面板提示行优先显示更新状态 |
+| `src/style.css` | `.head-right` / `.version-btn`（含 `.hot` 高亮态） |
+| `.github/workflows/release.yml` | 注入签名环境变量、收集 `.sig`、生成并上传 `latest.json` |
+| `package.json` | `@tauri-apps/plugin-updater` |
+
+### 四、关键决策
+
+- **入口放在标题栏，不新增行**：窗口 340×210，面板内容本来就贴边，再插一行会裁掉底部的保存按钮。
+  版本号按钮平时显示 `v0.5.0`，检查完变「已最新」，下载完变高亮「重启升级」，一个控件承载四种状态。
+- **`install()` 前后不要调 relaunch**：Windows 上 `install()` 启动安装器后就结束当前进程，
+  重启由安装器负责（`InstallOptions.restartAfterInstall` 默认 true）。调 relaunch 是死代码。
+- **绿色版降级**：单 exe 没有卸载信息，走 updater 会被 NSIS 装到 `%LOCALAPPDATA%`，变成两份并存、
+  反复提示更新。用「exe 同级有无 `uninstall.exe`」判定，绿色版只提示「去下载」，点开浏览器。
+- **检查时机**：启动后延迟 8 秒（避开首屏和天气请求），之后每 6 小时；只在该 idle/error 时复查。
+- **不用 `dangerouslyInsecureTransportProtocol`**，endpoint 走 GitHub 的 HTTPS。
+
+### 五、踩过的坑
+
+- **`latest.json` 不能带 BOM**：`Set-Content -Encoding utf8` 在 PS 5.1 下会写 BOM，
+  客户端 serde_json 直接解析失败 → 表现为「检查更新失败」。改用
+  `[System.IO.File]::WriteAllText(..., [System.Text.UTF8Encoding]::new($false))`。
+- **`Get-Content -Raw` 读 `tauri.conf.json` 会乱码**：文件里有中文，默认编码不是 UTF-8，
+  `ConvertFrom-Json` 失败后 `$version` 变成空串，脚本却继续往下跑，出一个 version 为空的
+  latest.json。已加 `-Encoding utf8` + `$ErrorActionPreference = "Stop"` + 版本号非空校验。
+- **签名密钥缺失时 `tauri build` 直接失败**：本地构建也要先 export
+  `TAURI_SIGNING_PRIVATE_KEY` / `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`，否则 `createUpdaterArtifacts`
+  拿不到 key 会报错。这不是 CI 专属要求。
+- **v0.4.0 及更早的用户收不到更新**：老版本里没有 updater 代码。v0.5.0 是「种子版本」，
+  自动更新从它之后才开始生效。
+- **GitHub 的 `releases/latest` 会跳过 pre-release**，天然可当灰度通道用。
+
+### 六、发版前置条件（必须先做）
+
+GitHub 仓库 → Settings → Secrets and variables → Actions，加两条：
+
+| Secret | 值 |
+|--------|-----|
+| `TAURI_SIGNING_PRIVATE_KEY` | `~/.tauri/desktop-clock.key` 文件的**全部内容**（单行 base64） |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `~/.tauri/desktop-clock.key.password` 的内容 |
+
+没加 → Release 工作流在 `npx tauri build` 一步直接失败。
+
+### 七、验证记录
+
+已完成（2026-12-01）：
+
+- `cargo check` 通过（tauri-plugin-updater 2.14.1 + reqwest + minisign-verify 全部编译通过）。
+- `npm run build` 通过（tsc + vite）。
+- `npx tauri build` 通过，产出 `DesktopClock_0.4.0_x64-setup.exe.sig`（444 字节单行 base64）。
+- 本地预演 `latest.json` 生成：version / signature / url 三个字段正确，无 BOM（首字节 `{`）。
+- 面板 UI：标题栏右侧「更新」按钮 + 关闭按钮排布正常，面板溢出 1px（亚像素，改动前就有）。
+
+待验证（发 v0.5.0 之后）：
+
+1. CI 产出 `latest.json` 并挂到 Release（手动 `curl` 一次 endpoint 看 302 与内容）。
+2. 装 v0.5.0 安装版 → 面板版本号显示 `v0.5.0` → 点一下显示「已最新」（验证 HTTP + 解析 + 版本比对）。
+3. 真正走一遍下载/验签/安装/重启，需要**再发一个 v0.5.1**（v0.5.0 才能把自己升上去）。
+

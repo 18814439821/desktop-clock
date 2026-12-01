@@ -429,6 +429,30 @@ fn show_context_menu(window: tauri::Window, app: AppHandle) -> Result<(), String
     menu.popup(window).map_err(|err| err.to_string())
 }
 
+// ---------- 自动更新 ----------
+
+const RELEASES_PAGE: &str = "https://github.com/18814439821/desktop-clock/releases/latest";
+
+/// NSIS 安装目录里一定有 uninstall.exe，绿色版是单个 exe 没有。
+/// 这个判断决定走哪条更新路径：安装版能静默覆盖，绿色版只能引导去下载页
+/// （安装器会把绿色版装到 %LOCALAPPDATA%，变成两份并存，反复提示更新）。
+#[tauri::command]
+fn is_installed() -> bool {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(|dir| dir.join("uninstall.exe").exists()))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn open_release_page() -> Result<(), String> {
+    std::process::Command::new("explorer")
+        .arg(RELEASES_PAGE)
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
 // ---------- 入口 ----------
 
 fn pin_shortcut() -> Shortcut {
@@ -470,13 +494,17 @@ pub fn run() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             None,
         ))
+        // 更新由前端定时 check，这里只提供底层能力（下载 / 验签 / 调安装器）
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(WindowMode::new())
         .manage(PositionTracker::new())
         .invoke_handler(tauri::generate_handler![
             set_pin_mode,
             set_click_through,
             set_panel_reserve,
-            show_context_menu
+            show_context_menu,
+            is_installed,
+            open_release_page
         ])
         .on_menu_event(|app, event| match event.id().as_ref() {
             "ctx-settings" => {

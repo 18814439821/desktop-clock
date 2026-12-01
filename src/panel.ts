@@ -1,12 +1,21 @@
 import { DEFAULTS, SCALE_RANGE, THEMES, clamp, type City, type Settings } from "./settings";
+import type { UpdateView } from "./update";
 
 export interface PanelHandle {
-  sync(settings: Settings, scaleLimit: number, pendingThrough: boolean, weatherNote: string): void;
+  sync(
+    settings: Settings,
+    scaleLimit: number,
+    pendingThrough: boolean,
+    note: string,
+    update: UpdateView,
+  ): void;
 }
 
 export interface PanelOptions {
   /** 城市搜索由调用方注入，面板只管展示（避免 panel 依赖网络层） */
   searchCity: (query: string) => Promise<City[]>;
+  /** 点版本号：检查更新 / 安装 / 打开下载页，分支在 update.ts 里 */
+  onUpdate: () => void;
 }
 
 const chip = (act: string, value: string, label: string): string =>
@@ -31,7 +40,10 @@ export function createPanel(
   root.innerHTML = `
     <header class="panel-head">
       <span>设置</span>
-      <button type="button" class="icon-btn" data-act="close" aria-label="关闭设置">&#10005;</button>
+      <div class="head-right">
+        <button type="button" class="version-btn" data-act="update" data-out="update" title="检查更新">更新</button>
+        <button type="button" class="icon-btn" data-act="close" aria-label="关闭设置">&#10005;</button>
+      </div>
     </header>
     <div class="row">
       <span class="label">主题</span>
@@ -105,6 +117,10 @@ export function createPanel(
 
     if (act === "close") {
       onClose();
+      return;
+    }
+    if (act === "update") {
+      options.onUpdate();
       return;
     }
     if (act === "save") {
@@ -242,8 +258,15 @@ export function createPanel(
   const opacityOut = root.querySelector<HTMLElement>('[data-out="opacity"]') as HTMLElement;
   const scaleOut = root.querySelector<HTMLElement>('[data-out="scale"]') as HTMLElement;
   const pendingOut = root.querySelector<HTMLElement>('[data-out="pending"]') as HTMLElement;
+  const updateBtn = root.querySelector<HTMLElement>('[data-out="update"]') as HTMLElement;
 
-  const sync = (settings: Settings, scaleLimit: number, pendingThrough: boolean, weatherNote: string): void => {
+  const sync = (
+    settings: Settings,
+    scaleLimit: number,
+    pendingThrough: boolean,
+    note: string,
+    update: UpdateView,
+  ): void => {
     state = settings;
 
     root.querySelectorAll<HTMLElement>('[data-act="theme"]').forEach((el) => {
@@ -265,8 +288,15 @@ export function createPanel(
       ? `${settings.city.admin1 ? `${settings.city.admin1} ` : ""}${settings.city.name} · 点击更换`
       : "选择城市";
 
-    // 穿透不会立刻生效，这里明确告诉用户什么时候才生效；没有这根提示时让位给天气状态
-    pendingOut.textContent = pendingThrough ? "穿透将在关闭设置后生效" : weatherNote;
+    // 穿透不会立刻生效，这里明确告诉用户什么时候才生效；没有这根提示时让位给更新/天气状态
+    pendingOut.textContent = pendingThrough ? "穿透将在关闭设置后生效" : note;
+
+    // 版本号按钮兼作更新入口：平时显示版本，下载完变「重启升级」
+    updateBtn.textContent = update.label;
+    updateBtn.classList.toggle("hot", update.hot);
+    updateBtn.title = update.portable && update.phase === "ready"
+      ? "绿色版无法自动覆盖，点此打开下载页"
+      : "检查更新";
 
     // 缩放上限随内容变化（12 小时制更宽、关掉秒数更窄），滑块范围跟着走
     const limitPercent = Math.max(100, Math.round(scaleLimit * 100));

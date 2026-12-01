@@ -496,6 +496,37 @@ body.panel-left .panel {
   margin-bottom: calc(3 * var(--u));
 }
 
+/* 标题栏右侧：版本号 + 关闭。版本号兼作更新入口，平时低调，
+   下载完变成高亮的「重启升级」—— 窗口只有 340 宽，再开一行放不下 */
+.head-right {
+  display: flex;
+  align-items: center;
+  gap: calc(2 * var(--u));
+}
+
+.version-btn {
+  border: none;
+  background: transparent;
+  color: var(--fg-dim);
+  font-family: inherit;
+  font-size: calc(10 * var(--u));
+  letter-spacing: 0;
+  padding: calc(2 * var(--u)) calc(4 * var(--u));
+  border-radius: calc(5 * var(--u));
+  cursor: default;
+  font-variant-numeric: tabular-nums;
+}
+
+.version-btn:hover {
+  background: var(--chip-bg);
+  color: var(--fg);
+}
+
+.version-btn.hot {
+  background: var(--chip-active-bg);
+  color: var(--chip-active-fg);
+}
+
 .icon-btn {
   border: none;
   background: transparent;

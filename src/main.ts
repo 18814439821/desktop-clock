@@ -21,6 +21,7 @@ import {
   timeAgo,
   type WeatherState,
 } from "./weather";
+import { act as updateAct, startUpdater, type UpdateView } from "./update";
 import "./style.css";
 
 const widget = document.getElementById("widget") as HTMLElement;
@@ -264,8 +265,29 @@ const weatherNote = (): string => {
   return "";
 };
 
+/** 检查更新的状态由 update.ts 推过来，面板只负责照着渲染 */
+let updateView: UpdateView = {
+  phase: "idle",
+  label: "更新",
+  note: "",
+  hot: false,
+  portable: false,
+};
+
+/** 面板提示区只放一行，穿透待生效优先，其次是更新状态，最后才是天气 */
+const panelNote = (): string => {
+  if (updateView.note) return updateView.note;
+  return weatherNote();
+};
+
 const syncPanel = (): void => {
-  panel.sync(settings, scaleLimit, isPanelOpen() && settings.clickThrough, weatherNote());
+  panel.sync(
+    settings,
+    scaleLimit,
+    isPanelOpen() && settings.clickThrough,
+    panelNote(),
+    updateView,
+  );
 };
 
 /** 天气只在城市/开关变化时重新拉，apply() 每次改设置都会走到这里，靠内部判重 */
@@ -414,7 +436,7 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
   // 打开设置时先临时解除穿透，否则面板根本点不动；
   // 关闭时再按用户的选择重新生效（这也就是「穿透必须保存后才生效」）
   setClickThroughNative(open ? false : settings.clickThrough);
-  panel.sync(settings, scaleLimit, open && settings.clickThrough, weatherNote());
+  syncPanel();
 
   if (!isTauri) {
     syncFit();
@@ -493,7 +515,7 @@ const panel = createPanel(
   update,
   () => void setPanelOpen(false),
   () => void setPanelOpen(false),
-  { searchCity },
+  { searchCity, onUpdate: () => void updateAct() },
 );
 
 // ---------- 边框拉伸 ----------
@@ -546,6 +568,14 @@ if (settings.locked && settings.clickThrough) {
 // 穿透只在面板关闭时生效，但上次退出前保存的状态要在启动时补上
 if (settings.clickThrough) setClickThroughNative(true);
 startTicker(render);
+
+// 启动 8 秒后再查（别和首屏、天气请求抢带宽），之后每 6 小时复查
+if (isTauri) {
+  void startUpdater((next) => {
+    updateView = next;
+    syncPanel();
+  });
+}
 
 // 天气开着但从没选过城市：用 IP 猜一次填进去（失败就静默，等用户自己搜）
 if (settings.weather && !settings.city) {
