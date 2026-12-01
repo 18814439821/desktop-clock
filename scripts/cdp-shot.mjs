@@ -26,6 +26,8 @@ const width = Number(opt("w", 460));
 const height = Number(opt("h", 280));
 const scale = Number(opt("scale", 2));
 const delay = Number(opt("delay", 700));
+/** 在页面脚本执行前注入的 JS（用来预置 localStorage 等状态） */
+const pre = opt("pre", "");
 const port = Number(opt("port", 9333 + Math.floor(Math.random() * 200)));
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -117,6 +119,7 @@ try {
     mobile: false,
   });
   const loaded = once("Page.loadEventFired");
+  if (pre) await send("Page.addScriptToEvaluateOnNewDocument", { source: pre });
   await send("Page.navigate", { url });
   await loaded;
 

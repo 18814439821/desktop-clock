@@ -2,6 +2,15 @@ export type ThemeId = "graphite" | "paper" | "ghost";
 /** top = 始终置顶；desktop = 贴到桌面，会被其他窗口覆盖 */
 export type PinMode = "top" | "desktop";
 
+/** 手动选定的城市；经纬度给天气接口，name 只用来显示 */
+export interface City {
+  name: string;
+  /** 省 / 州，用来区分同名城市（如「浙江省 杭州市」） */
+  admin1?: string;
+  lat: number;
+  lon: number;
+}
+
 export interface Settings {
   theme: ThemeId;
   /** 12 小时制，关掉就是 24 小时制 */
@@ -24,6 +33,10 @@ export interface Settings {
    * 下层窗口，锁定只是让这一层不响应。
    */
   locked: boolean;
+  /** 卡片上显示天气（时间下方一行）；关掉整行不占位 */
+  weather: boolean;
+  /** 未设置时首次启动会用 IP 猜一次填进来 */
+  city: City | null;
 }
 
 export const THEMES: ReadonlyArray<{ id: ThemeId; label: string; opacity: number }> = [
@@ -47,12 +60,26 @@ export const DEFAULTS: Settings = {
   clickThrough: false,
   autoStart: false,
   locked: false,
+  weather: true,
+  city: null,
 };
 
 const STORAGE_KEY = "clock:settings:v1";
 
 export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+/** 城市来自 localStorage / 搜索接口，字段不可信，越界或缺失一律当作没设 */
+function normalizeCity(input: unknown): City | null {
+  if (!input || typeof input !== "object") return null;
+  const raw = input as Partial<City>;
+  const lat = Number(raw.lat);
+  const lon = Number(raw.lon);
+  const name = typeof raw.name === "string" ? raw.name.trim() : "";
+  if (!name || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+  return { name, admin1: typeof raw.admin1 === "string" && raw.admin1 ? raw.admin1 : undefined, lat, lon };
 }
 
 /** 把任意来源（旧版本、手改的 localStorage、URL 参数）的数据归一成合法设置 */
@@ -71,6 +98,8 @@ export function normalize(input: Partial<Settings> | null | undefined): Settings
     clickThrough: typeof raw.clickThrough === "boolean" ? raw.clickThrough : DEFAULTS.clickThrough,
     autoStart: typeof raw.autoStart === "boolean" ? raw.autoStart : DEFAULTS.autoStart,
     locked: typeof raw.locked === "boolean" ? raw.locked : DEFAULTS.locked,
+    weather: typeof raw.weather === "boolean" ? raw.weather : DEFAULTS.weather,
+    city: normalizeCity(raw.city),
   };
 }
 

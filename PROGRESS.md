@@ -3,7 +3,7 @@
 > 任何会话开始前先读这份文档。每完成一个任务或有关键决策，都要更新这里。
 > 目标：免安装包 < 5 MB 的 Windows 桌面悬浮时钟（对标 Catime / Pomodroid）。
 
-## 当前状态：锁定 + 边框缩放已完成（v0.3.0），下一个是天气显示
+## 当前状态：天气显示已完成（真机验证通过），下一个是农历与节气
 
 - 构建产物：`D:\cargo-target\desktop-clock\release\`（exe 3.49 MB / NSIS 安装包 1.21 MB，v0.3.0）
 - 技术栈：Tauri 2 + 原生 TS（无框架）+ vite，target 目录在 D 盘（C 盘空间紧张）
@@ -17,7 +17,7 @@
 | 2 | 翻页动画 | ✅ 完成（2026-11-27） |
 | 3 | 锁定功能（小图标切换，锁定后界面不可操作/不可拖动/不可缩放） | ✅ 完成（2026-11-30） |
 | 4 | 边框拖拽调整整体大小，内部时间等等比跟随 | ✅ 完成（2026-11-30） |
-| 5 | 天气显示（Open-Meteo；版面/内容/刷新已定稿，见文末「任务 5 设计定稿」） | 🟡 设计定稿，待实现 |
+| 5 | 天气显示（Open-Meteo + 多源 IP 预填 + 城市搜索） | ✅ 完成（2026-12-01，真机验证通过） |
 | 6 | 农历与节气显示 | ⬜ 待做 |
 | 7 | 多时区多窗口 | ⬜ 待做 |
 
@@ -348,3 +348,82 @@ interface WeatherState {
 3. 面板新增一行后，`fit=1` 时高度可能刚好卡住，需要实测；必要时把 `.hints` 的第三行（滚轮提示）并成一行。
 4. IP 预填只做一次且失败静默，否则每次启动都多一次外网请求。
 5. 12 小时制 / 关闭秒数会改变宽度，验证缩放上限时要覆盖组合。
+
+## 任务 5 天气显示 · 实现记录（2026-11-30 开始，2026-12-01 完成代码）
+
+按上面「设计定稿」实现，与设计的差异都记在末尾。
+
+### 改动
+
+| 文件 | 内容 |
+|---|---|
+| `src/weather.ts`（新） | Open-Meteo 取数、中文 geocoding、IP 预填、WMO→文案/图标、缓存、10 分钟定时 + 1/5/15 分钟退避、online / visibilitychange 触发 |
+| `src/settings.ts` | `City` 类型、`weather`（默认 true）、`city`（默认 null）、`normalizeCity` 校验经纬度与空名 |
+| `index.html` | `.time` 与 `.meta` 之间插入 `.wx`（图标 + 文本），并挂 `data-tauri-drag-region` |
+| `src/style.css` | `.wx` 三主题样式（`--scale` 缩放、晴/少云图标戴 `--accent`、`.stale` 淡化 55%）、城市浮层 `.sheet` 全套；面板压缩了一档（见下） |
+| `src/panel.ts` | 新增「天气」行（开关 chip + 城市按钮）、城市搜索浮层（300ms 防抖 + 序号防竞态 + HTML 转义）、提示区复用；面板最多只显示 1 行提示 + 1 行快捷键 |
+| `src/main.ts` | `renderWeather` 独立于时钟重绘、`markStale` 挂在每秒 tick 上、`.wx` 计入 `measureScaleLimit`、`syncWeather` 接在 `apply()`、首次启动 IP 预填 |
+| `src-tauri/tauri.conf.json` | CSP 增加 `connect-src` 三个域名 |
+| `scripts/cdp-shot.mjs` | 新增 `--pre <js>`（`Page.addScriptToEvaluateOnNewDocument`），用来预置 localStorage / 拦 fetch 后再加载页面 |
+
+### 与设计定稿的偏离
+
+1. **面板变矮了一点**：多出的「天气」行把 210 高占满，实测溢出 22px。处理是「行高 19→18、chip 内边距 4→3、快捷键提示从 2 行并成 1 行、面板底部内边距 8→6、加 `overflow:hidden` 兜底」。现在内容底边距面板底部还有 5px 余量，`scrollHeight − clientHeight = 2`（只剩被裁掉的内边距）。
+2. **体感阈值**按设计执行：`|feels − temp| ≥ 2` 才显示 —— 实测杭州 11°/体感 9° 会显示，真实 16°/16° 不显示。
+3. 手动刷新接口 `handle.refresh()` 已实现但**暂未接 UI**（10 分钟自动刷 + 启动/可见/联网都会刷，先不给面板加按钮）。
+
+### 验证（CDP 求值 + 预置数据，命令见下）
+
+```
+node scripts/cdp-shot.mjs --url "http://localhost:5173/" --w 340 --h 210 \
+  --pre "<预置 localStorage / 拦 fetch>" --eval "<断言表达式>"
+```
+
+| 场景 | 结果 |
+|---|---|
+| 天气开 + 缓存命中 | 行 `display:flex`、文案 `晴 16° 8°~23°`（真实接口覆盖了预置值）、icon `sun`、`杭州 · 刚刚更新`、无 stale ✓ |
+| 断网 + 2 小时前缓存 | `display:flex`、`opacity:.55`、`stale=true`、文案含 `体感 9°`、icon `rain`、title `2 小时前更新`、面板提示「天气为 2 小时前的数据」 ✓ |
+| 天气关 | `display:none`、高度 0、无空行占位 ✓ |
+| 缩放上限受天气行影响 | 关秒、窗口 340×210、scale=2：有天气 1.91 / 无天气 1.97，两者都 `fits=true`（无溢出） ✓ |
+| 面板布局 | 258×210，内容底边留 5px，`scrollHeight−clientHeight=2`（仅裁内边距） ✓ |
+| 城市搜索（真实接口） | 输入「北京」→ 列表 3 条（北京·北京市 / 重庆 / 四川），点第一条 → 浮层关闭、`settings.city.name` 变「北京」 ✓ |
+| 浮层覆盖 | `sheet` 256×208 内嵌于 258×210 面板，输入框自动聚焦，宽 236 ✓ |
+
+### 真机结果（2026-12-01，全部通过）
+
+1. **CSP 与真实接口**：真机 WebView2 里 `api.open-meteo.com` 返回 200，端到端拿到「多云 22° 18°~26° 体感 24°」 ✓
+2. **IP 预填**：真机首次启动自动落到「广州 / 广东」（ipwho.is 英文名 → geocoding 反查中文）✓
+3. **面板**：真机 869×303（fit 1.44），面板 372 宽，6 行齐全（含「天气」），城市按钮显示「广州」，`scrollHeight − clientHeight = 0` 不溢出 ✓
+4. 剩下的只有观感：三主题下的可读性由用户目视确认（不靠截图判断功能）。
+
+### 真机验证（WebView2，2026-12-01）
+
+release 包没有 devtools 入口，但 WebView2 认环境变量：
+
+```
+WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--remote-debugging-port=9222" + 启动 exe
+node scripts/cdp-attach.mjs --port 9222 --eval "<表达式>"      # 附加到真机页面求值
+```
+
+真机里实测（不是浏览器预览）：
+
+| 检查 | 结果 |
+|---|---|
+| `api.open-meteo.com` | 200，能拿到 `latitude/longitude` ✓（说明 **CSP 放行生效**） |
+| `ipapi.co` | **`TypeError: Failed to fetch`** —— 国内直连不通 ✗ |
+| ipwho.is / ipinfo.io（curl 及真机） | 均可用，返回城市与经纬度 ✓ |
+
+> 这解释了「真机启动后没有任何天气」：天气链路的第一个环节（IP 预填）就断了，
+> 没有城市 → 不发请求 → 也就没有缓存。**浏览器预览里永远测不出来**，因为预览跑在
+> vite 上、用的是本机网络且不套 CSP。
+
+### 因此改的一处设计
+
+IP 预填改成**多源依次降级**：`ipwho.is` → `ipinfo.io` → `ipapi.co`，每个 4 秒超时，
+全部失败才静默放弃。CSP 的 `connect-src` 同步放行这三个域名。
+
+### 新增工具
+
+- `scripts/cdp-attach.mjs`：连到已运行的 WebView2/Chromium 调试端口求值（`--console` 还能打 console 与异常）。
+- `scripts/read-localstorage.py`：从 WebView2 的 LevelDB 里翻出某个 localStorage key 的 JSON 值，
+  用来确认「有没有真的写入」（键值 UTF-8/UTF-16 都试，跳过二进制噪声）。

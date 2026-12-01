@@ -1,11 +1,19 @@
-import { DEFAULTS, SCALE_RANGE, THEMES, clamp, type Settings } from "./settings";
+import { DEFAULTS, SCALE_RANGE, THEMES, clamp, type City, type Settings } from "./settings";
 
 export interface PanelHandle {
-  sync(settings: Settings, scaleLimit: number, pendingThrough: boolean): void;
+  sync(settings: Settings, scaleLimit: number, pendingThrough: boolean, weatherNote: string): void;
+}
+
+export interface PanelOptions {
+  /** 城市搜索由调用方注入，面板只管展示（避免 panel 依赖网络层） */
+  searchCity: (query: string) => Promise<City[]>;
 }
 
 const chip = (act: string, value: string, label: string): string =>
   `<button type="button" class="chip" data-act="${act}" data-value="${value}">${label}</button>`;
+
+const escapeHtml = (text: string): string =>
+  text.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch] ?? ch);
 
 /**
  * 设置面板直接叠在时钟卡片旁边，不额外开窗口 —— 窗口尺寸保持 340×210，
@@ -16,6 +24,7 @@ export function createPanel(
   onChange: (patch: Partial<Settings>) => void,
   onClose: () => void,
   onSave: () => void,
+  options: PanelOptions,
 ): PanelHandle {
   let state: Settings | null = null;
 
@@ -46,6 +55,11 @@ export function createPanel(
         ${chip("autostart", "toggle", "自启")}
       </div>
     </div>
+    <div class="row">
+      <span class="label">天气</span>
+      <div class="chips">${chip("weather", "toggle", "天气")}</div>
+      <button type="button" class="chip city-btn" data-act="city-open" data-out="city">未设置</button>
+    </div>
     <label class="row">
       <span class="label">透明</span>
       <input type="range" data-act="opacity" min="30" max="100" step="1" />
@@ -58,12 +72,29 @@ export function createPanel(
     </label>
     <div class="hints">
       <span class="note" data-out="pending"></span>
-      <span>Ctrl+Alt+T 切换置顶 · Ctrl+Alt+L 切换穿透</span>
-      <span>时钟上滚轮缩放 · Shift+滚轮调透明</span>
+      <span>Ctrl+Alt+T 置顶 · Ctrl+Alt+L 穿透 · 滚轮缩放</span>
     </div>
     <div class="panel-actions">
       <button type="button" class="link-btn" data-act="reset">恢复默认</button>
       <button type="button" class="save-btn" data-act="save">保存并关闭</button>
+    </div>
+
+    <!-- 城市搜索盖在面板上，不额外开窗、也不把面板撑高 -->
+    <div class="sheet" data-out="sheet" hidden>
+      <div class="sheet-head">
+        <button type="button" class="icon-btn" data-act="city-close" aria-label="返回">&#8592;</button>
+        <span>选择城市</span>
+      </div>
+      <input
+        class="city-input"
+        type="text"
+        data-act="city-query"
+        placeholder="输入城市名，如 杭州"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <div class="sheet-list" data-out="cities"></div>
+      <p class="sheet-note" data-out="city-state"></p>
     </div>
   `;
 
@@ -108,6 +139,27 @@ export function createPanel(
       onChange({ autoStart: !state.autoStart });
       return;
     }
+    if (act === "weather" && state) {
+      onChange({ weather: !state.weather });
+      return;
+    }
+    if (act === "city-open") {
+      openCity();
+      return;
+    }
+    if (act === "city-close") {
+      closeCity();
+      return;
+    }
+    if (act === "city-pick") {
+      const picked = results[Number(target.dataset.i)];
+      if (picked) {
+        // 选了城市基本就是想看天气，顺手把开关打开
+        onChange({ city: picked, weather: true });
+        closeCity();
+      }
+      return;
+    }
     if (act === "reset") {
       onChange({ ...DEFAULTS });
     }
@@ -119,8 +171,71 @@ export function createPanel(
       onChange({ opacity: clamp(Number(input.value) / 100, 0.3, 1) });
     } else if (input.dataset.act === "scale") {
       onChange({ scale: clamp(Number(input.value) / 100, ...SCALE_RANGE) });
+    } else if (input.dataset.act === "city-query") {
+      // 每敲一个字都发请求会被限流，等 300ms 静默再搜
+      window.clearTimeout(cityTimer);
+      const value = input.value;
+      cityTimer = window.setTimeout(() => void runSearch(value), 300);
     }
   });
+
+  // ---------- 城市搜索浮层 ----------
+
+  const sheet = root.querySelector<HTMLElement>('[data-out="sheet"]') as HTMLElement;
+  const cityList = root.querySelector<HTMLElement>('[data-out="cities"]') as HTMLElement;
+  const cityNote = root.querySelector<HTMLElement>('[data-out="city-state"]') as HTMLElement;
+  const cityQuery = root.querySelector<HTMLInputElement>('[data-act="city-query"]') as HTMLInputElement;
+  const cityBtn = root.querySelector<HTMLElement>('[data-out="city"]') as HTMLElement;
+
+  let cityTimer = 0;
+  /** 每次搜索一个序号，慢请求回来发现序号变了就丢掉（连续输入时最常见） */
+  let cityToken = 0;
+  let results: City[] = [];
+
+  const openCity = (): void => {
+    sheet.hidden = false;
+    results = [];
+    cityList.innerHTML = "";
+    cityNote.textContent = "输入城市名后从列表里选一个";
+    cityQuery.value = "";
+    cityQuery.focus();
+  };
+
+  const closeCity = (): void => {
+    sheet.hidden = true;
+    cityToken += 1;
+    window.clearTimeout(cityTimer);
+  };
+
+  const runSearch = async (query: string): Promise<void> => {
+    const keyword = query.trim();
+    const mine = ++cityToken;
+    if (!keyword) {
+      results = [];
+      cityList.innerHTML = "";
+      cityNote.textContent = "输入城市名后从列表里选一个";
+      return;
+    }
+    cityNote.textContent = "搜索中…";
+    try {
+      const found = await options.searchCity(keyword);
+      if (mine !== cityToken) return;
+      results = found;
+      cityList.innerHTML = found
+        .map(
+          (city, index) =>
+            `<button type="button" class="city-item" data-act="city-pick" data-i="${index}">` +
+            `<b>${escapeHtml(city.name)}</b><span>${escapeHtml(city.admin1 ?? "")}</span></button>`,
+        )
+        .join("");
+      cityNote.textContent = found.length ? "" : "没找到，换个名字试试";
+    } catch {
+      if (mine !== cityToken) return;
+      results = [];
+      cityList.innerHTML = "";
+      cityNote.textContent = "搜索失败，检查网络";
+    }
+  };
 
   const opacityInput = root.querySelector<HTMLInputElement>('[data-act="opacity"]') as HTMLInputElement;
   const scaleInput = root.querySelector<HTMLInputElement>('[data-act="scale"]') as HTMLInputElement;
@@ -128,7 +243,7 @@ export function createPanel(
   const scaleOut = root.querySelector<HTMLElement>('[data-out="scale"]') as HTMLElement;
   const pendingOut = root.querySelector<HTMLElement>('[data-out="pending"]') as HTMLElement;
 
-  const sync = (settings: Settings, scaleLimit: number, pendingThrough: boolean): void => {
+  const sync = (settings: Settings, scaleLimit: number, pendingThrough: boolean, weatherNote: string): void => {
     state = settings;
 
     root.querySelectorAll<HTMLElement>('[data-act="theme"]').forEach((el) => {
@@ -144,9 +259,14 @@ export function createPanel(
     });
     root.querySelector<HTMLElement>('[data-act="through"]')?.classList.toggle("active", settings.clickThrough);
     root.querySelector<HTMLElement>('[data-act="autostart"]')?.classList.toggle("active", settings.autoStart);
+    root.querySelector<HTMLElement>('[data-act="weather"]')?.classList.toggle("active", settings.weather);
+    cityBtn.textContent = settings.city ? settings.city.name : "未设置";
+    cityBtn.title = settings.city
+      ? `${settings.city.admin1 ? `${settings.city.admin1} ` : ""}${settings.city.name} · 点击更换`
+      : "选择城市";
 
-    // 穿透不会立刻生效，这里明确告诉用户什么时候才生效
-    pendingOut.textContent = pendingThrough ? "穿透将在关闭设置后生效" : "";
+    // 穿透不会立刻生效，这里明确告诉用户什么时候才生效；没有这根提示时让位给天气状态
+    pendingOut.textContent = pendingThrough ? "穿透将在关闭设置后生效" : weatherNote;
 
     // 缩放上限随内容变化（12 小时制更宽、关掉秒数更窄），滑块范围跟着走
     const limitPercent = Math.max(100, Math.round(scaleLimit * 100));

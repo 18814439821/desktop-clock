@@ -11,6 +11,16 @@ import {
   saveSettings,
   type Settings,
 } from "./settings";
+import {
+  STALE_MS,
+  createWeather,
+  describe,
+  guessCity,
+  ICONS,
+  searchCity,
+  timeAgo,
+  type WeatherState,
+} from "./weather";
 import "./style.css";
 
 const widget = document.getElementById("widget") as HTMLElement;
@@ -23,6 +33,9 @@ const hmEl = document.getElementById("hm") as HTMLElement;
 const ssEl = document.getElementById("ss") as HTMLElement;
 const meridiemEl = document.getElementById("meridiem") as HTMLElement;
 const metaEl = document.getElementById("meta") as HTMLElement;
+const wxEl = document.getElementById("wx") as HTMLElement;
+const wxIcoEl = document.getElementById("wx-ico") as HTMLElement;
+const wxTxtEl = document.getElementById("wx-txt") as HTMLElement;
 
 const isTauri = "__TAURI_INTERNALS__" in window;
 
@@ -47,6 +60,60 @@ const ssStrip = new DigitStrip(ssEl);
 /** 系统开了「减少动态效果」就不翻页，直接跳字 */
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
 
+// ---------- 天气 ----------
+
+let weatherState: WeatherState = { status: "off" };
+
+/**
+ * 天气行独立于时钟重绘：数据只在拉到新值 / 切城市时变一次，
+ * 每秒走一遍时钟不该顺手重写这行 DOM。
+ */
+function renderWeather(state: WeatherState): void {
+  weatherState = state;
+  const now = state.now;
+  const show = settings.weather && !!now;
+  wxEl.classList.toggle("show", show);
+  if (!show || !now) {
+    wxTxtEl.textContent = "";
+    wxEl.title = "";
+    scheduleFit();
+    syncPanel();
+    return;
+  }
+
+  const { label, icon } = describe(now.code, now.isDay);
+  if (wxIcoEl.dataset.ico !== icon) {
+    wxIcoEl.dataset.ico = icon;
+    wxIcoEl.innerHTML = ICONS[icon];
+  }
+
+  // 文案：晴 11° 3°~14° 体感 9°。体感只在明显偏离气温时出现，否则是噪音
+  const tail: string[] = [];
+  if (Number.isFinite(now.tmin) && Number.isFinite(now.tmax)) tail.push(`${now.tmin}°~${now.tmax}°`);
+  if (Number.isFinite(now.feels) && Math.abs(now.feels - now.temp) >= 2) tail.push(`体感 ${now.feels}°`);
+  // 只拼自家常量与取整后的数字，没有外部字符串，innerHTML 是安全的
+  wxTxtEl.innerHTML = `${label} <span class="temp">${now.temp}°</span>${
+    tail.length ? ` ${tail.join(" ")}` : ""
+  }`;
+
+  wxEl.title = `${state.place ?? ""} · ${timeAgo(now.at)}更新`.trim();
+  markStale();
+  scheduleFit();
+  syncPanel();
+}
+
+/** 每秒的时钟重绘里顺手刷新「旧值」状态，不用再排一个定时器 */
+const markStale = (): void => {
+  const now = weatherState.now;
+  const stale = !!now && Date.now() - now.at > STALE_MS;
+  if (wxEl.classList.contains("stale") !== stale) {
+    wxEl.classList.toggle("stale", stale);
+    syncPanel();
+  }
+};
+
+const weather = createWeather({ report: renderWeather });
+
 const render = (now: Date): void => {
   const parts = readClock(now, settings);
   const animate = settings.animate && !reducedMotion.matches;
@@ -56,6 +123,7 @@ const render = (now: Date): void => {
   ssEl.classList.toggle("hidden", !settings.showSeconds);
   meridiemEl.textContent = parts.meridiem;
   metaEl.textContent = parts.meta;
+  markStale();
   scheduleFit();
 };
 
@@ -113,8 +181,11 @@ const measureScaleLimit = (): number => {
   const availableH = clockEl.clientHeight - padY * 2;
   const timeRect = timeEl.getBoundingClientRect();
   const metaRect = metaEl.getBoundingClientRect();
-  const contentW = Math.max(timeRect.width, metaRect.width);
-  const contentH = timeRect.height + 6 * fit + metaRect.height;
+  // 天气行显示时要一起算进来，否则放大到上限会顶出卡片
+  const wxRect = wxEl.classList.contains("show") ? wxEl.getBoundingClientRect() : null;
+  const contentW = Math.max(timeRect.width, metaRect.width, wxRect?.width ?? 0);
+  let contentH = timeRect.height + 6 * fit + metaRect.height;
+  if (wxRect) contentH += wxRect.height + 6 * fit;
 
   if (availableW <= 0 || availableH <= 0 || contentW <= 0 || contentH <= 0) {
     return SCALE_RANGE[1];
@@ -170,15 +241,31 @@ const syncFit = (): void => {
   });
 };
 
+/** 面板提示区只放一行，穿透待生效优先，其次才是天气状态 */
+const weatherNote = (): string => {
+  if (!settings.weather) return "";
+  const now = weatherState.now;
+  if (weatherState.status === "error") return "天气获取失败，检查网络";
+  if (!settings.city) return "未选择城市，点右侧按钮搜索";
+  if (weatherState.status === "loading" && !now) return "天气加载中…";
+  if (now && Date.now() - now.at > STALE_MS) return `天气为 ${timeAgo(now.at)}的数据`;
+  return "";
+};
+
 const syncPanel = (): void => {
-  panel.sync(settings, scaleLimit, isPanelOpen() && settings.clickThrough);
+  panel.sync(settings, scaleLimit, isPanelOpen() && settings.clickThrough, weatherNote());
+};
+
+/** 天气只在城市/开关变化时重新拉，apply() 每次改设置都会走到这里，靠内部判重 */
+const syncWeather = (): void => {
+  weather.update(settings.city, settings.weather);
 };
 
 /**
  * 拖动窗口靠的是原生 `data-tauri-drag-region`，这个标记由 WRY 直接处理，
  * JS 拦不住。所以锁定时只能把标记摘掉 —— 摘了之后按在卡片上就什么都不发生。
  */
-const dragRegions = [clockEl, timeEl, metaEl];
+const dragRegions = [clockEl, timeEl, metaEl, wxEl];
 const syncDragRegions = (locked: boolean): void => {
   for (const element of dragRegions) {
     if (locked) element.removeAttribute("data-tauri-drag-region");
@@ -195,6 +282,7 @@ const apply = (): void => {
   syncDragRegions(settings.locked);
   lockBtn.title = settings.locked ? "已锁定 · 点击解锁" : "锁定（不可拖动 / 不可操作）";
   lockBtn.setAttribute("aria-label", settings.locked ? "解锁" : "锁定");
+  syncWeather();
   syncPanel();
   syncNativeState();
 };
@@ -314,7 +402,7 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
   // 打开设置时先临时解除穿透，否则面板根本点不动；
   // 关闭时再按用户的选择重新生效（这也就是「穿透必须保存后才生效」）
   setClickThroughNative(open ? false : settings.clickThrough);
-  panel.sync(settings, scaleLimit, open && settings.clickThrough);
+  panel.sync(settings, scaleLimit, open && settings.clickThrough, weatherNote());
 
   if (!isTauri) {
     syncFit();
@@ -387,6 +475,7 @@ const panel = createPanel(
   update,
   () => void setPanelOpen(false),
   () => void setPanelOpen(false),
+  { searchCity },
 );
 
 // ---------- 边框拉伸 ----------
@@ -439,6 +528,14 @@ if (settings.locked && settings.clickThrough) {
 // 穿透只在面板关闭时生效，但上次退出前保存的状态要在启动时补上
 if (settings.clickThrough) setClickThroughNative(true);
 startTicker(render);
+
+// 天气开着但从没选过城市：用 IP 猜一次填进去（失败就静默，等用户自己搜）
+if (settings.weather && !settings.city) {
+  void guessCity().then((city) => {
+    if (!city || settings.city || !settings.weather) return;
+    update({ city });
+  });
+}
 
 // 窗口尺寸变化（拖边框、DPI 变化、显示器切换）都要重新折算 fit
 if (isTauri) {

@@ -13,6 +13,11 @@
           <span class="hm" id="hm">--:--</span>
           <span class="ss" id="ss">--</span>
         </div>
+        <!-- 天气行：没有数据时整行不显示，卡片里不留空洞 -->
+        <div class="wx" id="wx" data-tauri-drag-region>
+          <span class="wx-ico" id="wx-ico" aria-hidden="true"></span>
+          <span class="wx-txt" id="wx-txt"></span>
+        </div>
         <div class="meta" id="meta" data-tauri-drag-region>&nbsp;</div>
 
         <button class="gear" id="gear" type="button" aria-label="设置" title="设置">

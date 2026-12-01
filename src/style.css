@@ -284,6 +284,52 @@ main.clock {
   white-space: nowrap;
 }
 
+/* ── 天气行 ────────────────────────────────────────────────
+   独立一行放在时间和日期之间：竖向多占一行，换来以后能往里加
+   湿度/风力而不动主信息。没数据（关掉 / 没城市 / 首次加载中）时
+   整行 display:none，卡片里不留空洞。 */
+.wx {
+  display: none;
+  align-items: center;
+  gap: calc(5px * var(--scale));
+  font-size: calc(12px * var(--scale));
+  color: var(--fg-dim);
+  letter-spacing: 0.04em;
+  width: max-content;
+  white-space: nowrap;
+}
+
+.wx.show {
+  display: flex;
+}
+
+.wx-ico {
+  display: flex;
+  color: var(--fg-dim);
+  flex: 0 0 auto;
+}
+
+.wx-ico svg {
+  width: calc(14px * var(--scale));
+  height: calc(14px * var(--scale));
+  display: block;
+}
+
+/* 晴 / 少云的图标点一点强调色，其余保持中性，避免整行花掉 */
+.wx-ico[data-ico="sun"],
+.wx-ico[data-ico="partly"] {
+  color: var(--accent);
+}
+
+.wx .temp {
+  color: var(--fg);
+}
+
+/* 断网时继续显示旧值，但明确淡化，避免把过期数据当真 */
+.wx.stale {
+  opacity: 0.55;
+}
+
 .ss.hidden,
 .meridiem:empty {
   display: none;
@@ -416,7 +462,10 @@ body.locked .lock:hover {
   display: none;
   flex-direction: column;
   gap: calc(2 * var(--u));
-  padding: calc(7 * var(--u)) calc(10 * var(--u)) calc(8 * var(--u));
+  /* 多了一行「天气」之后内容刚好顶到边（差 2*u），底边收 2px 找平；
+     overflow:hidden 是保险 —— 以后再加行也是从底边裁，而不是溢出圆角 */
+  padding: calc(7 * var(--u)) calc(10 * var(--u)) calc(6 * var(--u));
+  overflow: hidden;
   border-radius: calc(var(--radius) * var(--fit));
   background: var(--panel-bg);
   border: 1px solid var(--border-color);
@@ -466,7 +515,7 @@ body.panel-left .panel {
   display: flex;
   align-items: center;
   gap: calc(7 * var(--u));
-  min-height: calc(19 * var(--u));
+  min-height: calc(18 * var(--u));
 }
 
 .label {
@@ -483,7 +532,7 @@ body.panel-left .panel {
 .chip {
   border: none;
   border-radius: calc(7 * var(--u));
-  padding: calc(4 * var(--u)) calc(7 * var(--u));
+  padding: calc(3 * var(--u)) calc(7 * var(--u));
   font-size: calc(12 * var(--u));
   font-family: inherit;
   background: var(--chip-bg);
@@ -671,4 +720,99 @@ input[type="range"] {
 body.locked .grips,
 body.panel-open .grips {
   display: none;
+}
+
+/* ── 城市选择浮层 ───────────────────────────────────────────
+   面板只有 258 宽、高度也不富余，所以城市搜索做成覆盖层：
+   盖住面板内容，不撑高面板，也不额外开窗。 */
+.city-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sheet {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  gap: calc(4 * var(--u));
+  padding: calc(7 * var(--u)) calc(10 * var(--u)) calc(8 * var(--u));
+  box-sizing: border-box;
+  border-radius: calc(var(--radius) * var(--fit));
+  background: var(--panel-bg);
+}
+
+.sheet[hidden] {
+  display: none;
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  gap: calc(4 * var(--u));
+  font-size: calc(12 * var(--u));
+  color: var(--fg-dim);
+  letter-spacing: 0.06em;
+}
+
+.city-input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--border-color);
+  border-radius: calc(6 * var(--u));
+  background: var(--chip-bg);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: calc(12 * var(--u));
+  padding: calc(4 * var(--u)) calc(6 * var(--u));
+  outline: none;
+}
+
+.city-input:focus {
+  border-color: var(--accent);
+}
+
+.sheet-list {
+  display: flex;
+  flex-direction: column;
+  gap: calc(2 * var(--u));
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.city-item {
+  display: flex;
+  align-items: baseline;
+  gap: calc(5 * var(--u));
+  border: none;
+  border-radius: calc(6 * var(--u));
+  background: transparent;
+  color: var(--fg);
+  font-family: inherit;
+  font-size: calc(12 * var(--u));
+  text-align: left;
+  padding: calc(3 * var(--u)) calc(5 * var(--u));
+  cursor: default;
+}
+
+.city-item:hover {
+  background: var(--chip-bg);
+}
+
+.city-item span {
+  font-size: calc(10 * var(--u));
+  color: var(--fg-dim);
+}
+
+.sheet-note {
+  margin: auto 0 0;
+  font-size: calc(10 * var(--u));
+  line-height: 1.3;
+  color: var(--fg-dim);
+  opacity: 0.8;
 }
