@@ -9,12 +9,16 @@
   --accent: #e2a33c;
   --text-shadow: none;
 
-  /* 基准窗口：340×210 时的样子；面板宽 258、间距 8。
+  /* 基准窗口：340×210 时的样子；面板宽 258、自然高 210、间距 8。
      只作为换算基准，不再直接参与定位 */
   --base-w: 340px;
   --base-h: 210px;
   --panel-w: 258px;
+  --panel-h: 210px;
   --gap: 8px;
+  /* 竖排/覆盖时的面板缩放：main.ts 写的是 min(--fit, 1.6)，
+     满宽时 fit≈5，面板若跟着放大就会有一屏高 */
+  --ps: 1;
 }
 
 body[data-theme="graphite"] {
@@ -484,6 +488,49 @@ body.panel-left .widget {
 body.panel-left .panel {
   margin-left: 0;
   margin-right: calc(var(--gap) * var(--fit));
+}
+
+/* ---------- 面板的另外两种形态 ----------
+   卡片被拉到接近满屏时，横向已经放不下面板，于是：
+   1. 竖向：窗口只长高，面板按 --ps = min(fit, 1.6) 缩放，固定 258 宽、右对齐（与齿轮同侧）
+   2. 覆盖：卡片已经顶满上下限，窗口不再动，面板绝对定位盖在右上角
+   形态由 main.ts 的 pickPanelMode() 写进 body[data-panel] */
+
+body[data-panel="down"] .widget {
+  flex-direction: column;
+}
+
+body[data-panel="up"] .widget {
+  /* 面板在卡片上方：用反向列排布，省得改 DOM 顺序 */
+  flex-direction: column-reverse;
+}
+
+body[data-panel="down"] .panel,
+body[data-panel="up"] .panel {
+  --u: calc(1px * var(--ps));
+
+  flex: 0 0 auto;
+  align-self: flex-end;
+  width: calc(var(--panel-w) * var(--ps));
+  height: calc(var(--panel-h) * var(--ps));
+  margin: calc(var(--gap) * var(--ps)) 0 0;
+}
+
+body[data-panel="up"] .panel {
+  margin: 0 0 calc(var(--gap) * var(--ps));
+}
+
+body[data-panel="overlay"] .panel {
+  --u: calc(1px * var(--ps));
+
+  position: absolute;
+  top: 0;
+  right: 0;
+  width: calc(var(--panel-w) * var(--ps));
+  height: calc(var(--panel-h) * var(--ps));
+  margin: 0;
+  /* 盖住右上角的手柄区域：面板开着时本来也不该拖边框 */
+  z-index: 7;
 }
 
 .panel-head {

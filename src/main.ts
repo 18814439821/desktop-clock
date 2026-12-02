@@ -45,8 +45,17 @@ const isTauri = "__TAURI_INTERNALS__" in window;
 const BASE_W = 340;
 const BASE_H = 210;
 const PANEL_W = 258;
+/** 面板在设计稿下的自然高度：并排时跟卡片同高，竖排时按这个值算占位 */
+const PANEL_H = 210;
 const GAP = 8;
-const FIT_RANGE = [0.7, 2] as const;
+/** 0.7 倍 = 238×147，也是 tauri.conf 里的最小窗口 */
+const FIT_MIN = 0.7;
+/** 上限「比例优先」：满尺寸那个角必须落在 340:210 上，不然满宽时数字会被拉扁 */
+const CARD_RATIO = BASE_W / BASE_H;
+/** 竖排/覆盖时面板不跟满 fit：满宽时 fit≈5，面板会被放大到一屏高 */
+const PANEL_SCALE_MAX = 1.6;
+/** 浏览器预览没有真实显示器，上限给一个足够大的兜底 */
+const PREVIEW_FIT_MAX = 8;
 
 // 浏览器里预览时铺背景、并把卡片按真实窗口尺寸居中；桌面端窗口本身是透明的
 if (!isTauri) {
@@ -140,6 +149,67 @@ const currentWindowSize = async (): Promise<{ w: number; h: number }> => {
 };
 
 /**
+ * 窗口上限来自「窗口当前所在显示器的工作区」，不再是写死的 680×420：
+ * 换屏、改系统缩放、任务栏挪位置都要重算。
+ *
+ * 上限按**比例优先**算：先看高度够撑多宽，再看宽度允许多高，满尺寸那个角
+ * 正好落在 340:210 上。代价是 16:9 屏上到不了满宽（1920×1040 → 1683 宽），
+ * 这是与用户确认过的取舍：宁可不满宽，也不要满宽时数字被拉扁。
+ */
+interface ScreenBox {
+  /** 窗口上限（逻辑像素） */
+  maxW: number;
+  maxH: number;
+  /** 工作区（逻辑像素） */
+  workW: number;
+  workH: number;
+  /** 工作区左上角与缩放比（物理像素），判断「能不能往上弹」用 */
+  left: number;
+  top: number;
+  scale: number;
+}
+
+let screenBox: ScreenBox | null = null;
+
+const limitsOf = (workW: number, workH: number): { maxW: number; maxH: number } => {
+  const maxW = Math.min(workW, workH * CARD_RATIO);
+  // 再夹一次：workH 太小时 maxW/ratio 会小于 workH，两者必须同时满足
+  return { maxW, maxH: Math.min(workH, maxW / CARD_RATIO) };
+};
+
+const readScreen = async (): Promise<ScreenBox | null> => {
+  if (!isTauri) {
+    const { maxW, maxH } = limitsOf(window.innerWidth, window.innerHeight);
+    return {
+      maxW,
+      maxH,
+      workW: window.innerWidth,
+      workH: window.innerHeight,
+      left: 0,
+      top: 0,
+      scale: 1,
+    };
+  }
+  const { currentMonitor } = await import("@tauri-apps/api/window");
+  const monitor = await currentMonitor();
+  if (!monitor) return null;
+  const scale = monitor.scaleFactor || 1;
+  const workW = monitor.workArea.size.width / scale;
+  const workH = monitor.workArea.size.height / scale;
+  return {
+    ...limitsOf(workW, workH),
+    workW,
+    workH,
+    left: monitor.workArea.position.x,
+    top: monitor.workArea.position.y,
+    scale,
+  };
+};
+
+/** fit 的上限由屏幕推出来：屏幕装得下多宽，界面就能放多大（不再是写死的 2 倍） */
+const fitMax = (): number => (screenBox ? screenBox.maxW / BASE_W : PREVIEW_FIT_MAX);
+
+/**
  * fit = 界面相对设计稿的倍数。
  *
  * 取「宽/340」和「高/210」里**较大**的那个：拉右边就按宽度放大、拉下边就按
@@ -158,7 +228,7 @@ const computeFit = (cardW: number, cardH: number): number => {
       value = Math.max((cardW - (PANEL_W + GAP) * value) / BASE_W, cardH / BASE_H);
     }
   }
-  return clamp(value, FIT_RANGE[0], FIT_RANGE[1]);
+  return clamp(value, FIT_MIN, fitMax());
 };
 
 let fit = 1;
@@ -174,6 +244,8 @@ let cardSize = { w: BASE_W, h: BASE_H };
 const applyFit = (next: number): void => {
   fit = next;
   document.documentElement.style.setProperty("--fit", String(fit));
+  // 竖排/覆盖时的面板缩放（封顶 1.6），CSS 里面板的 --u 直接用这个值
+  document.documentElement.style.setProperty("--ps", String(panelScale()));
   applyScale();
 };
 
@@ -403,27 +475,56 @@ const update = (patch: Partial<Settings>): void => {
 
 const isPanelOpen = (): boolean => document.body.classList.contains("panel-open");
 
-/** 展开时为了放下面板而向左平移的物理像素，收起时要按这个值挪回去 */
-let mirrorShift = 0;
+/** 展开时为了放下面板而整体平移的物理像素，收起时要按这个值挪回去 */
+let mirrorShift = { x: 0, y: 0 };
 
-// 面板展开/收起时窗口最大允许尺寸不同：展开时要能容下 (卡片 + 面板) × 2 倍，
-// 不展开时只允许卡片本身的上限 —— 否则能拉出一张比内容大一圈的空卡
-const FIT_MAX = FIT_RANGE[1];
-const MAX_CLOSED = { w: BASE_W * FIT_MAX, h: BASE_H * FIT_MAX };
-const MAX_OPEN = { w: (BASE_W + PANEL_W + GAP) * FIT_MAX, h: BASE_H * FIT_MAX };
+/** 面板展开/收起的中途不要重算屏幕：那一刻窗口是「卡片 + 面板」的混合态 */
+let panelBusy = false;
 
-/**
- * 设置面板并排在时钟旁边：窗口整体加宽，时钟位置和尺寸都不变，
- * 这样调任何参数都能实时看到效果，不用反复开关面板。
- * 靠近屏幕右边缘时把面板翻到左侧展开，避免窗口出屏。
- */
-/** 面板展开时窗口宽度里有一段是面板本身，落盘要扣掉这段 */
-const setPanelReserve = async (px: number): Promise<void> => {
+/** 竖排/覆盖时的面板缩放：封顶 1.6，免得满宽时面板被放大到一屏高 */
+function panelScale(): number {
+  return Math.min(fit, PANEL_SCALE_MAX);
+}
+
+/** 面板展开时窗口里多出来的一段（宽或高），落盘要扣掉，否则下次启动会多出一块 */
+const setPanelReserve = async (w: number, h: number): Promise<void> => {
   if (!isTauri) return;
   const { invoke } = await import("@tauri-apps/api/core");
-  await invoke("set_panel_reserve", { px });
+  await invoke("set_panel_reserve", { w, h });
 };
 
+type PanelMode = "side" | "down" | "up" | "overlay";
+
+/**
+ * 面板放哪：
+ * 1. `side` 右侧并排 —— 放得下就用它，手感和历史行为一致，靠右边缘时镜像到左侧；
+ * 2. `down` / `up` 上下展开 —— 并排放不下时竖向找空间：先试下方（窗口不用挪），
+ *    下方会出屏再试上方（窗口整体上移同样距离）；
+ * 3. `overlay` 覆盖 —— 卡片已经顶满上下限，窗口不再动，面板绝对定位盖在右上角。
+ *
+ * 判定只喂**卡片尺寸**（不含面板），沿用「反复开关设置后时间越来越大」的修法。
+ */
+const pickPanelMode = async (cardW: number, cardH: number): Promise<PanelMode> => {
+  const box = screenBox;
+  if (!box) return "side";
+  if (cardW + (PANEL_W + GAP) * fit <= box.maxW + 1) return "side";
+
+  const need = (PANEL_H + GAP) * panelScale();
+  if (cardH + need <= box.maxH + 1) return "down";
+  if (!isTauri) return "overlay";
+
+  const { getCurrentWindow } = await import("@tauri-apps/api/window");
+  const position = await getCurrentWindow().outerPosition();
+  // 往上弹要求窗口顶边还能再抬 need 个物理像素，抬出工作区就只能在卡片上覆盖
+  if (position.y - need * box.scale >= box.top - 1) return "up";
+  return "overlay";
+};
+
+/**
+ * 设置面板默认并排在时钟旁边：窗口整体加宽，时钟位置和尺寸都不变，
+ * 这样调任何参数都能实时看到效果，不用反复开关面板。
+ * 卡片已经拉得很宽时并排会出屏，于是退化成上下展开，再不行就覆盖在卡片上。
+ */
 const setPanelOpen = async (open: boolean): Promise<void> => {
   if (isPanelOpen() === open) return;
   // 锁定态下面板虽然是可见的，但整块不接收指针，开着只会误导
@@ -439,10 +540,14 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
   syncPanel();
 
   if (!isTauri) {
+    // 预览没有真窗口可加宽，只把形态写进 dataset，方便核对 CSS
+    if (open) document.body.dataset.panel = await pickPanelMode(size.w, size.h);
+    else delete document.body.dataset.panel;
     syncFit();
     return;
   }
 
+  panelBusy = true;
   try {
     const [{ getCurrentWindow, currentMonitor }, { LogicalSize, PhysicalPosition }] =
       await Promise.all([
@@ -450,64 +555,133 @@ const setPanelOpen = async (open: boolean): Promise<void> => {
         import("@tauri-apps/api/dpi"),
       ]);
     const win = getCurrentWindow();
-    // 面板和间距都是按 fit 缩放的，加宽量同样是 (258 + 8) * fit
-    const sideOffset = (PANEL_W + GAP) * fit;
 
     if (!open) {
-      // 先清掉预留宽度，再缩窗口：缩的那一下触发的 Resized 就会把正确尺寸落盘
-      await setPanelReserve(0);
+      // 先清掉预留，再缩窗口：缩的那一下触发的 Resized 就会把正确尺寸落盘
+      await setPanelReserve(0, 0);
       document.body.classList.remove("panel-left");
-      // 精确还原到展开前记下的卡片尺寸。以前是「当前宽 - 面板宽」现算，
-      // 而展开/收起两次用的 fit 不是同一个（展开时 fit 会被重算），
-      // 差值就留在窗口上，反复开关越关越宽 → 时间越来越大。
+      delete document.body.dataset.panel;
+      // 精确还原到展开前记下的卡片尺寸。以前是「当前尺寸 - 面板」现算，
+      // 而展开/收起两次用的 fit 不是同一个，差值就留在窗口上，反复开关越关越大。
       await win.setSize(new LogicalSize(cardSize.w, cardSize.h));
-      // 先缩窗口再缩上限，反过来会被系统立刻夹到新上限
-      await win.setMaxSize(new LogicalSize(MAX_CLOSED.w, MAX_CLOSED.h));
-      if (mirrorShift > 0) {
+      if (mirrorShift.x || mirrorShift.y) {
         const position = await win.outerPosition();
-        await win.setPosition(new PhysicalPosition(position.x + mirrorShift, position.y));
-        mirrorShift = 0;
+        await win.setPosition(
+          new PhysicalPosition(position.x + mirrorShift.x, position.y + mirrorShift.y),
+        );
+        mirrorShift = { x: 0, y: 0 };
       }
       return;
     }
 
     // 展开前的窗口就是卡片本身，记下来供收起时还原（也供 fit 计算使用）
     cardSize = { w: size.w, h: size.h };
-    const wide = cardSize.w + sideOffset;
+    const mode = await pickPanelMode(cardSize.w, cardSize.h);
+    document.body.dataset.panel = mode;
+    // 三种形态都要先读当前位置，镜像/上移都基于它
+    const [position, scale] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
+    mirrorShift = { x: 0, y: 0 };
 
-    const [position, monitor, scale] = await Promise.all([
-      win.outerPosition(),
-      currentMonitor(),
-      win.scaleFactor(),
-    ]);
+    // 上限已经是这块屏的极限，覆盖模式干脆不动窗口
+    if (mode === "overlay") {
+      await setPanelReserve(0, 0);
+      return;
+    }
 
-    const overflowRight = monitor
-      ? position.x + Math.round(wide * scale) > monitor.position.x + monitor.size.width
-      : false;
+    if (mode === "side") {
+      // 面板和间距都是按 fit 缩放的，加宽量同样是 (258 + 8) * fit
+      const sideOffset = (PANEL_W + GAP) * fit;
+      const wide = cardSize.w + sideOffset;
+      const monitor = await currentMonitor();
+      const overflowRight = monitor
+        ? position.x + Math.round(wide * scale) > monitor.position.x + monitor.size.width
+        : false;
 
-    // 先登记「这段宽度是面板的」，再加宽窗口，否则中间的 Resized 会把宽窗口存下来
-    await setPanelReserve(Math.round(sideOffset * scale));
-    // 先放宽上限，再加宽窗口，否则 setSize 会被旧上限夹住
-    await win.setMaxSize(new LogicalSize(MAX_OPEN.w, MAX_OPEN.h));
-    await win.setSize(new LogicalSize(wide, cardSize.h));
+      // 先登记「这段宽度是面板的」，再加宽窗口，否则中间的 Resized 会把宽窗口存下来
+      await setPanelReserve(Math.round(sideOffset * scale), 0);
+      await win.setSize(new LogicalSize(wide, cardSize.h));
 
-    if (overflowRight && monitor) {
-      // 面板放左边：整行反向排布，窗口整体左移，时钟位置不动
-      document.body.classList.add("panel-left");
-      const shift = Math.round(sideOffset * scale);
-      mirrorShift = shift;
-      const targetX = Math.max(monitor.position.x, position.x - shift);
-      mirrorShift = position.x - targetX;
-      await win.setPosition(new PhysicalPosition(targetX, position.y));
+      if (overflowRight && monitor) {
+        // 面板放左边：整行反向排布，窗口整体左移，时钟位置不动
+        document.body.classList.add("panel-left");
+        const shift = Math.round(sideOffset * scale);
+        const targetX = Math.max(monitor.position.x, position.x - shift);
+        mirrorShift = { x: position.x - targetX, y: 0 };
+        await win.setPosition(new PhysicalPosition(targetX, position.y));
+      }
+      return;
+    }
+
+    // down / up：窗口只长高，宽度仍是卡片宽度，面板右对齐（与齿轮同侧）
+    const extra = (PANEL_H + GAP) * panelScale();
+    await setPanelReserve(0, Math.round(extra * scale));
+    await win.setSize(new LogicalSize(cardSize.w, cardSize.h + extra));
+    if (mode === "up") {
+      const shift = Math.round(extra * scale);
+      mirrorShift = { x: 0, y: shift };
+      await win.setPosition(new PhysicalPosition(position.x, position.y - shift));
     }
   } catch (error) {
     console.error("调整窗口尺寸失败", error);
-    // 尺寸没改成，预留宽度就得撤掉，否则落盘的是「卡片 - 面板」
-    void setPanelReserve(0);
+    // 尺寸没改成，预留就得撤掉，否则落盘的是「卡片 - 面板」
+    void setPanelReserve(0, 0);
   } finally {
-    // 展开/收起后卡片宽度不变，fit 理论上不变；重新量一遍兜底
+    panelBusy = false;
+    // 展开/收起后卡片尺寸不变，fit 理论上不变；重新量一遍兜底
     syncFit();
   }
+};
+
+/**
+ * 按窗口所在的屏幕收紧上限，并把已经超限的窗口拉回来。
+ *
+ * `setMaxSize` 不会回头缩小已有窗口，所以必须显式 setSize —— 否则从大屏
+ * 拖到小屏会留下一半在屏外、还拖不动的窗口。上限相同（同一块屏、没改缩放）
+ * 时直接返回，避免 Moved 事件每秒几十次都跑一遍。
+ */
+const applyScreen = async (): Promise<void> => {
+  if (panelBusy) return;
+  const box = await readScreen();
+  if (!box) return;
+  const same =
+    !!screenBox &&
+    Math.abs(screenBox.maxW - box.maxW) < 1 &&
+    Math.abs(screenBox.maxH - box.maxH) < 1 &&
+    screenBox.left === box.left &&
+    screenBox.top === box.top;
+  screenBox = box;
+  if (same) return;
+
+  if (isTauri) {
+    const [{ getCurrentWindow }, { LogicalSize }] = await Promise.all([
+      import("@tauri-apps/api/window"),
+      import("@tauri-apps/api/dpi"),
+    ]);
+    const win = getCurrentWindow();
+    await win.setMaxSize(new LogicalSize(Math.round(box.maxW), Math.round(box.maxH)));
+
+    // 面板开着时形态可能变（并排 → 上下 → 覆盖），收起再按新上限重开
+    if (isPanelOpen()) {
+      await setPanelOpen(false);
+      await setPanelOpen(true);
+      return;
+    }
+
+    const size = await currentWindowSize();
+    const w = Math.min(size.w, box.maxW);
+    const h = Math.min(size.h, box.maxH);
+    if (size.w - w > 1 || size.h - h > 1) {
+      await win.setSize(new LogicalSize(Math.round(w), Math.round(h)));
+    }
+  }
+  syncFit();
+};
+
+/** 移动/改缩放会连续触发，等手停下来再算一次屏幕 */
+let screenTimer = 0;
+const scheduleScreen = (): void => {
+  window.clearTimeout(screenTimer);
+  screenTimer = window.setTimeout(() => void applyScreen(), 200);
 };
 
 const panel = createPanel(
@@ -585,27 +759,24 @@ if (settings.weather && !settings.city) {
   });
 }
 
-// 窗口尺寸变化（拖边框、DPI 变化、显示器切换）都要重新折算 fit
+// 尺寸变化要重新折算 fit；位置/系统缩放变化还要重算「这块屏允许多大」
 if (isTauri) {
-  void Promise.all([
-    import("@tauri-apps/api/window"),
-    import("@tauri-apps/api/dpi"),
-  ]).then(([{ getCurrentWindow }, { LogicalSize }]) => {
+  void import("@tauri-apps/api/window").then(({ getCurrentWindow }) => {
     const win = getCurrentWindow();
     void win.onResized(() => syncFit());
-    // 配置里给的是「展开后」的上限，启动时窗口是收起的，先收紧
-    void win.setMaxSize(new LogicalSize(MAX_CLOSED.w, MAX_CLOSED.h));
-    // 旧版本（0.3.0 及以前）反复开关设置会把窗口越撑越宽并落盘，
-    // setMaxSize 不会回头把已有的超大窗口缩回去，所以这里显式收一次
-    void currentWindowSize().then(({ w, h }) => {
-      if (w > MAX_CLOSED.w + 1 || h > MAX_CLOSED.h + 1) {
-        void win.setSize(new LogicalSize(Math.min(w, MAX_CLOSED.w), Math.min(h, MAX_CLOSED.h)));
-      }
-    });
+    // 跨屏拖动、换显示器、系统改缩放都会改上限；两种事件够用，插拔显示器也会触发 Moved
+    void win.onMoved(() => scheduleScreen());
+    void win.onScaleChanged(() => scheduleScreen());
   });
 } else {
-  window.addEventListener("resize", syncFit);
+  window.addEventListener("resize", () => {
+    void applyScreen().then(syncFit);
+  });
 }
+
+// 启动时先按当前屏幕算一次上限并回夹：Rust 侧恢复尺寸时还不知道屏幕上限，
+// 换过显示器/改过缩放的旧存档可能已经超限
+void applyScreen();
 
 gear.addEventListener("click", (event) => {
   event.stopPropagation();

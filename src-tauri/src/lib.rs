@@ -61,6 +61,8 @@ struct PositionTracker {
     /// 面板展开时窗口比卡片多出来的宽度（物理像素）。落盘时扣掉这一段，
     /// 否则「开着设置直接退出」会让下次启动得到一张比卡片宽一圈的窗口。
     reserve_w: Mutex<u32>,
+    /// 同上，面板改成上下展开时多出来的是高度
+    reserve_h: Mutex<u32>,
 }
 
 impl PositionTracker {
@@ -69,6 +71,7 @@ impl PositionTracker {
             pending: Mutex::new(None),
             worker_running: Mutex::new(false),
             reserve_w: Mutex::new(0),
+            reserve_h: Mutex::new(0),
         }
     }
 }
@@ -107,18 +110,15 @@ fn snapshot_frame(window: &tauri::Window) -> Option<SavedFrame> {
     let position = window.outer_position().ok()?;
     let size = window.inner_size().ok()?;
     let factor = window.scale_factor().unwrap_or(1.0).max(0.1);
-    let reserve = *window
-        .app_handle()
-        .state::<PositionTracker>()
-        .reserve_w
-        .lock()
-        .unwrap();
+    let tracker = window.app_handle().state::<PositionTracker>();
+    let reserve_w = *tracker.reserve_w.lock().unwrap();
+    let reserve_h = *tracker.reserve_h.lock().unwrap();
     let logical = |px: u32| ((px as f64 / factor).round() as u32).max(1);
     Some(SavedFrame {
         x: position.x,
         y: position.y,
-        w: Some(logical(size.width.saturating_sub(reserve))),
-        h: Some(logical(size.height)),
+        w: Some(logical(size.width.saturating_sub(reserve_w))),
+        h: Some(logical(size.height.saturating_sub(reserve_h))),
     })
 }
 
@@ -298,11 +298,14 @@ fn set_click_through(app: AppHandle, enabled: bool) {
     apply_click_through(&app, enabled);
 }
 
-/// 面板展开前把「多出来的宽度」告诉 Rust，落盘时扣掉；收起后传 0 还原。
+/// 面板展开前把「多出来的那一段」告诉 Rust，落盘时扣掉；收起后传 0 还原。
+/// 并排是宽度、上下展开是高度，所以两个方向都要登记。
 /// 端上算出来的偏移是 CSS 像素，这里收物理像素，免得 DPI 变了算错。
 #[tauri::command]
-fn set_panel_reserve(app: AppHandle, px: u32) {
-    *app.state::<PositionTracker>().reserve_w.lock().unwrap() = px;
+fn set_panel_reserve(app: AppHandle, w: u32, h: u32) {
+    let tracker = app.state::<PositionTracker>();
+    *tracker.reserve_w.lock().unwrap() = w;
+    *tracker.reserve_h.lock().unwrap() = h;
 }
 
 // ---------- 托盘 ----------
