@@ -720,6 +720,19 @@ maxH = min(workH, maxW * 210 / 340)
 - `--ps` 封顶 1.6 只作用于 down/up/overlay，并排仍跟满 fit（防老尺寸下面板缩水的回归）。
 - 卡片「宽而扁」时数字仍受高度限制（`fit=max` + `measureScaleLimit` 收回字号），这是几何必然，不是 bug。
 
+## v0.6.0 发布（2026-12-02）
+
+- 内容：任务 7 —— 底框上限随屏幕工作区（比例优先）、fit 不再封顶、面板并排/纵向/覆盖三形态、跨屏回夹、预留宽高。
+- 版本号三处统一升到 0.6.0（`package.json` / `tauri.conf.json` / `Cargo.toml`），`Cargo.lock` 由 `cargo check` 自动刷新。
+- 提交：`900b221` feat → `9532be0` docs → `909695d` chore(release) v0.6.0，tag `v0.6.0` 已推。
+- 结果（2026-12-02 16:12）：Release #8、CI 均成功。
+  https://github.com/18814439821/desktop-clock/releases/tag/v0.6.0
+  - `DesktopClock_0.6.0_x64-setup.exe`（1.88 MB）+ `.sig` + `latest.json`
+  - `DesktopClock-v0.6.0-x64.exe`（4.84 MB 绿色版）
+- `latest.json` 已核对：`version=0.6.0`、`pub_date=2026-12-02T08:12:05Z`、url 指向 v0.6.0 的 setup.exe，签名存在。
+- 备注：绿色版从 v0.5.0 起就是 4.84 MB（updater 插件带来的体积，不是本次改动），仍在「< 5 MB」目标内。
+- 已装 0.5.1 的用户最迟 6 小时内（或下次启动 8 秒后）自动升级到 0.6.0。
+
 
 
 
